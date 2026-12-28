@@ -66,6 +66,11 @@ class DatabaseSession:
             "FROM pragma_table_xinfo(?) ORDER BY cid",
             (table_name,),
         ).fetchall()
+        table_row = self.conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)
+        ).fetchone()
+        table_sql = str(table_row[0] or "") if table_row is not None else ""
+        has_autoincrement = "AUTOINCREMENT" in table_sql.upper()
         columns: list[ColumnInfo] = []
         for _cid, name, declared_type, notnull, default, pk, hidden in rows:
             hidden_int = int(hidden)
@@ -80,6 +85,7 @@ class DatabaseSession:
                     default=None if default is None else str(default),
                     pk=int(pk),
                     hidden=hidden_int,
+                    auto_increment=has_autoincrement and int(pk) > 0,
                 )
             )
         if not columns:

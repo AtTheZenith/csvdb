@@ -15,7 +15,7 @@ from csvdb.specs import build_filter_spec, build_replace_spec
 
 def test_filter_column_indices_modes(session: DatabaseSession) -> None:
     info = session.describe_table("verses")
-    assert filter_column_indices(info, build_filter_spec("substring", "x", None, True)) == [1, 2]
+    assert filter_column_indices(info, build_filter_spec("substring", "x", None, True)) == [1, 2, 3]
     assert filter_column_indices(info, build_filter_spec("regex", "x", "note", True)) == [2]
     assert filter_column_indices(info, build_filter_spec("exact", "x", "num", True)) == [3]
 

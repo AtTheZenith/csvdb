@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QModelIndex, Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHBoxLayout,
@@ -25,6 +25,7 @@ class PreviewPanel(QWidget):
 
     apply_import_requested = Signal()
     cancel_import_requested = Signal()
+    change_activated = Signal(QModelIndex)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -69,7 +70,7 @@ class PreviewPanel(QWidget):
         self.import_action_label = QLabel("", self.import_actions)
         self.import_action_label.setObjectName("muted")
         self.cancel_import_btn = QPushButton("Cancel Import", self.import_actions)
-        self.apply_import_btn = QPushButton("Apply Import", self.import_actions)
+        self.apply_import_btn = QPushButton("Add to Edits", self.import_actions)
         self.apply_import_btn.setProperty("accent", True)
         import_layout.addWidget(self.import_action_label, 1)
         import_layout.addWidget(self.cancel_import_btn)
@@ -79,6 +80,7 @@ class PreviewPanel(QWidget):
 
         self.cancel_import_btn.clicked.connect(lambda _checked=False: self.cancel_import_requested.emit())
         self.apply_import_btn.clicked.connect(lambda _checked=False: self.apply_import_requested.emit())
+        self.preview_table.doubleClicked.connect(lambda index: self.change_activated.emit(index))
 
     def show_placeholder(self, text: str, title: str = "Bulk preview") -> None:
         """Show an empty preview with a hint."""
@@ -96,6 +98,10 @@ class PreviewPanel(QWidget):
         self.summary_label.setText(summary)
         self.import_actions.setVisible(False)
 
+    def show_edits_preview(self, summary: str, changes: Sequence[PreviewChange]) -> None:
+        """Show pending edits for the current table."""
+        self.show_replace_preview(summary, changes, title="Pending edits")
+
     def show_import_preview(self, plan: ImportPlan) -> None:
         """Show a pending import plan with apply/cancel controls."""
         self.preview_model.set_changes(plan.preview)
@@ -111,7 +117,9 @@ class PreviewPanel(QWidget):
             self.summary_label.setText(" · ".join(parts))
         else:
             self.summary_label.setText("No changes — the file matches the table.")
-        self.import_action_label.setText(f"{plan.source_name} · match key: {plan.key_column}")
+        self.import_action_label.setText(
+            f"{plan.source_name} · match key: {plan.key_column} · staged into Edits before writing"
+        )
         self.apply_import_btn.setEnabled(plan.has_changes())
         self.cancel_import_btn.setEnabled(True)
         self.import_actions.setVisible(True)

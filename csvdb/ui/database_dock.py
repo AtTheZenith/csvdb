@@ -1,22 +1,14 @@
-"""Database sidebar: current database info, tables list, and columns list."""
+"""Database sidebar: current database info, tables list, and columns."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from PySide6.QtCore import QSignalBlocker, Qt, Signal
-from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (
-    QAbstractItemView,
-    QDockWidget,
-    QLabel,
-    QListWidget,
-    QListWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import QAbstractItemView, QDockWidget, QHBoxLayout, QLabel, QListWidget, QListWidgetItem, QVBoxLayout, QWidget
 
 from ..schema import TableInfo
+from .column_pills import ColumnPillsPanel
 
 
 class DatabaseDock(QDockWidget):
@@ -24,13 +16,18 @@ class DatabaseDock(QDockWidget):
 
     table_selected = Signal(str)
     column_clicked = Signal(str)
+    column_readonly_toggled = Signal(str)
+    column_hidden_toggled = Signal(str)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__("Database", parent)
         self.setObjectName("databaseDock")
-        self.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+        self.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
+        )
         self.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+            QDockWidget.DockWidgetFeature.DockWidgetMovable
+            | QDockWidget.DockWidgetFeature.DockWidgetFloatable
         )
         self._updating = False
 
@@ -63,12 +60,13 @@ class DatabaseDock(QDockWidget):
         columns_title = QLabel("Columns", content)
         columns_title.setObjectName("sectionTitle")
         layout.addWidget(columns_title)
-        self.columns_list = QListWidget(content)
-        self.columns_list.setObjectName("columnsList")
-        self.columns_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.columns_list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.columns_list.itemClicked.connect(self._on_column_clicked)
-        layout.addWidget(self.columns_list, 2)
+
+        self.columns_panel = ColumnPillsPanel(content)
+        layout.addWidget(self.columns_panel, 2)
+
+        self.columns_panel.column_clicked.connect(self._on_pill_clicked)
+        self.columns_panel.column_readonly_toggled.connect(self._on_pill_readonly_toggled)
+        self.columns_panel.column_hidden_toggled.connect(self._on_pill_hidden_toggled)
 
         self.setWidget(content)
 
@@ -147,48 +145,36 @@ class DatabaseDock(QDockWidget):
 
     # -- columns -----------------------------------------------------------
 
-    def set_columns(self, info: TableInfo | None) -> None:
-        self.columns_list.clear()
-        if info is None:
-            return
-        for column in info.columns:
-            if column.editable:
-                item = QListWidgetItem(f"{column.name}  ·  {column.type_label}  ·  editable TEXT")
-                item.setForeground(QColor("#7dd3a8"))
-                font = item.font()
-                font.setBold(True)
-                item.setFont(font)
-                item.setToolTip(f"Editable TEXT column: {column.name} ({column.type_label})")
-            else:
-                item = QListWidgetItem(f"{column.name}  ·  {column.type_label}  ·  {column.read_only_reason}")
-                item.setForeground(QColor("#8f98aa"))
-                if column.is_generated:
-                    item.setToolTip(f"Generated column: {column.name} ({column.type_label}) — read-only")
-                else:
-                    item.setToolTip(
-                        f"Read-only metadata: {column.name} ({column.type_label}, {column.affinity} affinity)"
-                    )
-            item.setData(Qt.ItemDataRole.UserRole, column.name)
-            self.columns_list.addItem(item)
+    def set_columns(
+        self,
+        info: TableInfo | None,
+        readonly_columns: set[str] | None = None,
+        hidden_columns: set[str] | None = None,
+    ) -> None:
+        readonly_columns = readonly_columns or set()
+        hidden_columns = hidden_columns or set()
+        self.columns_panel.set_columns(
+            info.columns if info is not None else [],
+            readonly_columns,
+            hidden_columns,
+        )
+        self.columns_panel.set_current_column(
+            self.current_selected_column()
+        )
 
     def set_current_column(self, name: str | None) -> None:
-        """Highlight the active column without emitting column_clicked."""
-        with QSignalBlocker(self.columns_list):
-            target: QListWidgetItem | None = None
-            for index in range(self.columns_list.count()):
-                item = self.columns_list.item(index)
-                if item is not None and item.data(Qt.ItemDataRole.UserRole) == name:
-                    target = item
-                    break
-            if target is not None:
-                self.columns_list.setCurrentItem(target)
-                target.setSelected(True)
-                self.columns_list.scrollToItem(target)
-            else:
-                self.columns_list.clearSelection()
-                self.columns_list.setCurrentRow(-1)
+        self.columns_panel.set_current_column(name)
 
-    def _on_column_clicked(self, item: QListWidgetItem) -> None:
-        name = item.data(Qt.ItemDataRole.UserRole)
-        if name:
-            self.column_clicked.emit(str(name))
+    def current_selected_column(self) -> str | None:
+        return self.columns_panel.current_selected_column()
+
+    # -- signal forwarding from ColumnPillsPanel --------------------------
+
+    def _on_pill_clicked(self, name: str) -> None:
+        self.column_clicked.emit(str(name))
+
+    def _on_pill_readonly_toggled(self, name: str) -> None:
+        self.column_readonly_toggled.emit(str(name))
+
+    def _on_pill_hidden_toggled(self, name: str) -> None:
+        self.column_hidden_toggled.emit(str(name))

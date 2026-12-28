@@ -141,7 +141,7 @@ def test_column_info_properties() -> None:
     assert not editable.is_generated and editable.read_only_reason == "read-only"
 
     integer = _column("num", "INTEGER", "INTEGER")
-    assert integer.writable and not integer.editable
+    assert integer.writable and integer.editable
 
     generated = _column("upper", "TEXT", "TEXT", hidden=3)
     assert not generated.writable and not generated.editable

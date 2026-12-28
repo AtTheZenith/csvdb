@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from PySide6 import __version__ as PYSIDE_VERSION
-from PySide6.QtCore import QSettings, QSignalBlocker, Qt, QTimer
+from PySide6.QtCore import QModelIndex, QSettings, QSignalBlocker, Qt, QTimer
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,17 +28,19 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, ORG_NAME, __version__
-from ..bulk import apply_replace_changes, compute_bulk_preview
+from ..bulk import compute_bulk_preview
 from ..db import DatabaseSession
+from ..edits import TableEditBuffer
 from ..exporting import export_rows
 from ..filtering import compute_filtered_keys
-from ..importing import ImportValidationError, apply_import_plan, build_import_plan, parse_import_file
+from ..importing import ImportValidationError, build_import_plan, parse_import_file
 from ..schema import TableInfo
 from ..specs import FilterSpec, ImportPlan, PreviewChange, build_filter_spec, build_replace_spec
 from ..text import detect_eol, normalize_newlines, safe_filename, value_preview
 from .bulk_panel import BulkPassPanel
 from .database_dock import DatabaseDock
 from .diff_panel import CellDiffPanel
+from .edits_panel import EditsPanel
 from .filter_bar import FilterBar
 from .models import ScopeListModel
 from .preview_panel import PreviewPanel
@@ -49,6 +51,9 @@ RECENT_KEY = "recent_databases"
 MAX_RECENT = 8
 DIFF_DELAY_MS = 60
 PREVIEW_DELAY_MS = 280
+TAB_ROW = 0
+TAB_EDITS = 1
+TAB_BULK = 2
 
 
 class MainWindow(QMainWindow):
@@ -83,7 +88,7 @@ class MainWindow(QMainWindow):
         self._update_window_title()
         self._update_actions()
         self.resize(1440, 900)
-        self.setMinimumSize(1050, 680)
+        self.setMinimumSize(1366, 768)
         if initial_db:
             QTimer.singleShot(0, lambda: self.open_database(Path(initial_db)))
 
@@ -100,11 +105,13 @@ class MainWindow(QMainWindow):
         self.current_index = -1
         self.current_key: tuple[Any, ...] | None = None
         self.current_row: tuple[Any, ...] | None = None
+        self.current_base_row: tuple[Any, ...] | None = None
         self.current_column: str | None = None
         self.original_editor_text = ""
         self._current_eol = "\n"
         self._cell_editable = False
         self._dirty = False
+        self._edit_buffers: dict[str, TableEditBuffer] = {}
         self._updating_ui = False
         self._bulk_replace_valid = False
         self._bulk_changes: list[PreviewChange] = []
@@ -114,6 +121,117 @@ class MainWindow(QMainWindow):
         self._mono_font = False
         self._font_delta = 0
         self._recent_paths: list[str] = self._read_recent()
+        # Per‑column user flags: (table_name, column_name) -> {"readonly": bool, "hidden": bool}
+        self._column_settings: dict[tuple[str, str], dict[str, bool]] = {}
+
+    def _load_column_settings(self, info: TableInfo) -> None:
+        """Load user per‑column readonly/hide flags from QSettings into the dict."""
+        for column in info.columns:
+            key = (info.name, column.name)
+            if key not in self._column_settings:
+                readonly = self.settings.value(
+                    f"column_readonly/{info.name}/{column.name}", False, type=bool
+                )
+                hidden = self.settings.value(
+                    f"column_hide/{info.name}/{column.name}", False, type=bool
+                )
+                self._column_settings[key] = {"readonly": readonly, "hidden": hidden}
+
+    def _effective_info(self, info: TableInfo) -> TableInfo:
+        """Return a copy of info with hidden and user-readonly columns removed."""
+        hidden = {
+            cname
+            for (tbl, cname), s in self._column_settings.items()
+            if tbl == info.name and s.get("hidden", False)
+        }
+        readonly = {
+            cname
+            for (tbl, cname), s in self._column_settings.items()
+            if tbl == info.name and s.get("readonly", False)
+        }
+        columns = info.columns
+        editable = tuple(
+            c.name
+            for c in columns
+            if c.editable
+            and not (c.is_generated or c.primary_key_must_be_readonly or c.name in readonly or c.name in hidden)
+        )
+        return TableInfo(
+            name=info.name,
+            columns=columns,
+            locator_columns=info.locator_columns,
+            uses_rowid=info.uses_rowid,
+            pk_columns=info.pk_columns,
+            editable_columns=editable,
+            default_key_column=info.default_key_column,
+        )
+
+    def _refresh_column_dock(self) -> None:
+        """Refresh the DatabaseDock with the current readonly/hidden column sets."""
+        info = self.table_info
+        if info is None:
+            return
+        readonly_cols = {
+            cname
+            for (tbl, cname), s in self._column_settings.items()
+            if tbl == info.name and s.get("readonly", False)
+        }
+        hidden_cols = {
+            cname
+            for (tbl, cname), s in self._column_settings.items()
+            if tbl == info.name and s.get("hidden", False)
+        }
+        self.dock.set_columns(info, readonly_columns=readonly_cols, hidden_columns=hidden_cols)
+
+    def _save_column_setting(self, table_name: str, column_name: str, key: str, value: bool) -> None:
+        """Persist a single per‑column flag and keep the in‑memory dict in sync."""
+        settings_key = (table_name, column_name)
+        self._column_settings.setdefault(settings_key, {"readonly": False, "hidden": False})
+        self._column_settings[settings_key][key] = value
+        settings_file_key = f"{'column_readonly' if key == 'readonly' else 'column_hide'}/{table_name}/{column_name}"
+        self.settings.setValue(settings_file_key, value)
+
+    def _column_user_setting(self, info: TableInfo | None, column_name: str | None, key: str) -> bool:
+        """Return a per‑column user flag; defaults to False when unknown."""
+        if info is None or column_name is None:
+            return False
+        return self._column_settings.get((info.name, column_name), {}).get(key, False)
+
+    def _on_dock_column_readonly_toggled(self, column_name: str) -> None:
+        info = self.table_info
+        if info is None:
+            return
+        # Autogenerated columns cannot be toggled to editable.
+        column = info.column(column_name)
+        if column.is_generated or column.primary_key_must_be_readonly:
+            self.statusBar().showMessage(f"'{column_name}' is autogenerated and cannot be toggled.", 4000)
+            return
+        new_val = not self._column_user_setting(info, column_name, "readonly")
+        self._save_column_setting(info.name, column_name, "readonly", new_val)
+        # Recompute effective info so TableInfo.editable_columns reflects the new flag.
+        if self.table_info is not None:
+            self.table_info = self._effective_info(self.table_info)
+        self._refresh_column_dock()
+        self._update_metadata_header()
+        self._update_actions()
+
+    def _on_dock_column_hidden_toggled(self, column_name: str) -> None:
+        info = self.table_info
+        if info is None:
+            return
+        new_val = not self._column_user_setting(info, column_name, "hidden")
+        self._save_column_setting(info.name, column_name, "hidden", new_val)
+        # Recompute effective info so hidden columns are reflected across the UI.
+        if self.table_info is not None:
+            self.table_info = self._effective_info(self.table_info)
+        self._refresh_column_dock()
+        self._sync_column_selection()
+        self._update_metadata_header()
+        self._update_actions()
+
+    def _on_auto_backup_toggled(self, checked: bool) -> None:
+        self.settings.setValue("backup/auto_backup", checked)
+
 
     # -- actions, menus, toolbar ------------------------------------------
 
@@ -123,10 +241,16 @@ class MainWindow(QMainWindow):
         self.open_action.setIconText("Open DB")
         self.open_action.triggered.connect(self._choose_open_database)
 
-        self.save_action = QAction("&Save Cell", self)
-        self.save_action.setShortcut(QKeySequence.StandardKey.Save)
-        self.save_action.setIconText("Save")
-        self.save_action.triggered.connect(self._save_current_cell)
+        self.apply_action = QAction("&Apply All Edits", self)
+        self.apply_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.apply_action.setIconText("Apply All")
+        self.apply_action.setToolTip("Apply all pending edits for this table (one backup, one transaction)")
+        self.apply_action.triggered.connect(self._apply_pending_edits)
+
+        self.discard_action = QAction("&Discard All Edits", self)
+        self.discard_action.setIconText("Discard All")
+        self.discard_action.setToolTip("Discard all pending edits for this table")
+        self.discard_action.triggered.connect(self._discard_pending_edits)
 
         self.revert_action = QAction("&Revert Cell to DB Value", self)
         self.revert_action.setIconText("Revert")
@@ -135,6 +259,9 @@ class MainWindow(QMainWindow):
         self.exit_action = QAction("E&xit", self)
         self.exit_action.setShortcut(QKeySequence("Ctrl+Q"))
         self.exit_action.triggered.connect(self.close)
+
+        # Backwards‑compatible alias for the old `save_action` reference
+        self.save_action = self.apply_action
 
         self.prev_action = QAction("◀ &Previous Row", self)
         self.prev_action.setIconText("◀ Prev")
@@ -170,6 +297,16 @@ class MainWindow(QMainWindow):
         self.font_reset_action.setShortcut(QKeySequence("Ctrl+0"))
         self.font_reset_action.triggered.connect(self._reset_font_size)
 
+        self.auto_backup_action = QAction("Backup &Automatically", self)
+        self.auto_backup_action.setCheckable(True)
+        self.auto_backup_action.setToolTip(
+            "Create a timestamped backup when opening a database and when applying pending edits"
+        )
+        self.auto_backup_action.setChecked(
+            bool(self.settings.value("backup/auto_backup", False, type=bool))
+        )
+        self.auto_backup_action.toggled.connect(self._on_auto_backup_toggled)
+
         self.about_action = QAction("&About csvdb", self)
         self.about_action.triggered.connect(self._show_about)
 
@@ -178,12 +315,16 @@ class MainWindow(QMainWindow):
         file_menu = menu_bar.addMenu("&File")
         file_menu.addAction(self.open_action)
         self.recent_menu = file_menu.addMenu("Open &Recent")
+        self.recent_menu.setMinimumWidth(400)
         file_menu.addSeparator()
-        file_menu.addAction(self.exit_action)
+        # file_menu.addAction(self.exit_action)  -- moved to end of menu via auto-backup section
+        file_menu.setMinimumWidth(200)
 
         edit_menu = menu_bar.addMenu("&Edit")
-        edit_menu.addAction(self.save_action)
+        edit_menu.addAction(self.apply_action)
+        edit_menu.addAction(self.discard_action)
         edit_menu.addAction(self.revert_action)
+        edit_menu.setMinimumWidth(185)
 
         view_menu = menu_bar.addMenu("&View")
         view_menu.addAction(self.line_wrap_action)
@@ -192,9 +333,17 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.font_larger_action)
         view_menu.addAction(self.font_smaller_action)
         view_menu.addAction(self.font_reset_action)
+        view_menu.setMinimumWidth(175)
 
         help_menu = menu_bar.addMenu("&Help")
         help_menu.addAction(self.about_action)
+        help_menu.setMinimumWidth(105)
+
+        # Auto-backup toggle
+        file_menu.addSeparator()
+        file_menu.addAction(self.auto_backup_action)
+        file_menu.addSeparator()
+        file_menu.addAction(self.exit_action)
 
     def _build_toolbar(self) -> None:
         toolbar = QToolBar("Main toolbar", self)
@@ -204,7 +353,8 @@ class MainWindow(QMainWindow):
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         toolbar.addAction(self.open_action)
         toolbar.addSeparator()
-        toolbar.addAction(self.save_action)
+        toolbar.addAction(self.apply_action)
+        toolbar.addAction(self.discard_action)
         toolbar.addAction(self.revert_action)
         toolbar.addSeparator()
         toolbar.addAction(self.prev_action)
@@ -256,8 +406,10 @@ class MainWindow(QMainWindow):
         self.tabs = QTabWidget(left)
         self.tabs.setDocumentMode(False)
         self.row_panel = RowEditorPanel(self.tabs)
+        self.edits_panel = EditsPanel(self.tabs)
         self.bulk_panel = BulkPassPanel(self.scope_model, self.tabs)
         self.tabs.addTab(self.row_panel, "Row Edit")
+        self.tabs.addTab(self.edits_panel, "Edits")
         self.tabs.addTab(self.bulk_panel, "Bulk Pass")
         self.tabs.currentChanged.connect(self._on_tab_changed)
         layout.addWidget(self.tabs, 1)
@@ -267,14 +419,16 @@ class MainWindow(QMainWindow):
         self.row_panel.navigate_requested.connect(self._go_relative)
         self.row_panel.jump_requested.connect(self._jump_to_row_number)
         self.row_panel.column_selected.connect(self._select_editor_column)
-        self.row_panel.save_requested.connect(self._save_current_cell)
+        self.row_panel.apply_all_requested.connect(self._apply_pending_edits)
         self.row_panel.revert_requested.connect(self._revert_current_cell)
         self.row_panel.text_changed.connect(self._on_editor_text_changed)
         self.row_panel.message.connect(lambda message: self.statusBar().showMessage(message, 4000))
+        self.edits_panel.apply_requested.connect(self._apply_pending_edits)
+        self.edits_panel.discard_requested.connect(self._discard_pending_edits)
         self.bulk_panel.match_activated.connect(self._on_match_activated)
         self.bulk_panel.replace_inputs_changed.connect(self._on_replace_inputs_changed)
         self.bulk_panel.preview_replace_requested.connect(self._preview_bulk_changes_clicked)
-        self.bulk_panel.apply_replace_requested.connect(self._apply_bulk_changes)
+        self.bulk_panel.apply_replace_requested.connect(self._stage_bulk_changes)
         self.bulk_panel.export_matching_requested.connect(lambda: self._export_rows(True))
         self.bulk_panel.export_all_requested.connect(lambda: self._export_rows(False))
         self.bulk_panel.preview_import_requested.connect(self._choose_import_file)
@@ -293,8 +447,9 @@ class MainWindow(QMainWindow):
         self.right_stack.addWidget(self.preview_panel)
         self.right_stack.setCurrentIndex(0)
         layout.addWidget(self.right_stack)
-        self.preview_panel.apply_import_requested.connect(self._apply_import)
+        self.preview_panel.apply_import_requested.connect(self._stage_import_plan)
         self.preview_panel.cancel_import_requested.connect(self._cancel_import_preview)
+        self.preview_panel.change_activated.connect(self._on_preview_change_activated)
         return right
 
     def _build_dock(self) -> None:
@@ -302,7 +457,10 @@ class MainWindow(QMainWindow):
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, self.dock)
         self.dock.table_selected.connect(self._on_table_selected)
         self.dock.column_clicked.connect(self._on_column_clicked)
-        self.resizeDocks([self.dock], [290], Qt.Orientation.Horizontal)
+        self.dock.column_readonly_toggled.connect(self._on_dock_column_readonly_toggled)
+        self.dock.column_hidden_toggled.connect(self._on_dock_column_hidden_toggled)
+        self.dock.setMinimumWidth(380)
+        self.resizeDocks([self.dock], [380], Qt.Orientation.Horizontal)
 
     # -- view settings, fonts ----------------------------------------------
 
@@ -465,10 +623,12 @@ class MainWindow(QMainWindow):
             return False
 
         new_session: DatabaseSession | None = None
+        backup_path: Path | None = None
         try:
             new_session = DatabaseSession(db_path)
             tables = new_session.list_tables()
-            backup_path = new_session.create_backup()
+            if self.auto_backup_action.isChecked():
+                backup_path = new_session.create_backup()
         except Exception as exc:
             if new_session is not None:
                 try:
@@ -501,12 +661,16 @@ class MainWindow(QMainWindow):
         else:
             self.dock.set_columns(None)
             self._show_welcome("No user tables were found in this database.")
-        self.statusBar().showMessage(f"Opened {db_path} · backup: {backup_path.name}", 9000)
+        self.statusBar().showMessage(
+            f"Opened {db_path}" + (f" · backup: {backup_path.name}" if backup_path else ""),
+            9000,
+        )
         self._update_actions()
         return True
 
     def _close_session(self) -> None:
         self._teardown_table_state()
+        self._edit_buffers.clear()
         if self.session is not None:
             try:
                 self.session.close()
@@ -519,6 +683,24 @@ class MainWindow(QMainWindow):
         self._update_window_title()
         self._update_actions()
 
+    # -- pending edit buffers ----------------------------------------------
+
+    def _buffer_for(self, table_name: str) -> TableEditBuffer:
+        buffer = self._edit_buffers.get(table_name)
+        if buffer is None:
+            buffer = TableEditBuffer(table_name)
+            self._edit_buffers[table_name] = buffer
+        return buffer
+
+    def _current_buffer(self) -> TableEditBuffer | None:
+        info = self.table_info
+        if info is None:
+            return None
+        return self._buffer_for(info.name)
+
+    def _has_any_pending_edits(self) -> bool:
+        return any(buffer.has_changes() for buffer in self._edit_buffers.values())
+
     # -- table loading and teardown ----------------------------------------
 
     def _on_table_selected(self, name: str) -> None:
@@ -527,12 +709,14 @@ class MainWindow(QMainWindow):
         if self.table_info is not None and name == self.table_info.name:
             return
         old_name = self.table_info.name if self.table_info is not None else None
-        if not self._confirm_discard() or not self._load_table(name):
+        self._stage_current_cell()
+        if not self._load_table(name):
             self.dock.select_current_table(old_name)
 
     def _load_table(self, table_name: str) -> bool:
         if self.session is None:
             return False
+        self._stage_current_cell()
         try:
             info = self.session.describe_table(table_name)
             if not info.locator_columns:
@@ -546,6 +730,8 @@ class MainWindow(QMainWindow):
 
         self._teardown_table_state()
         self.table_info = info
+        self._load_column_settings(info)
+        self.table_info = self._effective_info(info)
         self.all_keys = keys
         self.filtered_keys = None
         self.filter_spec = None
@@ -557,7 +743,7 @@ class MainWindow(QMainWindow):
         self._pending_import = None
 
         self.row_panel.set_column_choices(info, self.current_column)
-        self.dock.set_columns(info)
+        self._refresh_column_dock()
         self.bulk_panel.set_table(info)
         self.filter_bar.set_table(info)
         self.dock.select_current_table(table_name)
@@ -568,8 +754,8 @@ class MainWindow(QMainWindow):
         previous = self._updating_ui
         self._updating_ui = True
         try:
-            self.tabs.setCurrentIndex(0)
-            self.right_stack.setCurrentIndex(0)
+            self.tabs.setCurrentIndex(TAB_ROW)
+            self.right_stack.setCurrentWidget(self.diff_panel)
         finally:
             self._updating_ui = previous
         self._display_bulk_placeholder("Switch to Bulk Pass to preview replacements.")
@@ -590,6 +776,7 @@ class MainWindow(QMainWindow):
             self.current_index = -1
             self.current_key = None
             self.current_row = None
+            self.current_base_row = None
             self.current_column = None
             self.original_editor_text = ""
             self._current_eol = "\n"
@@ -606,8 +793,8 @@ class MainWindow(QMainWindow):
             self.bulk_panel.reset()
             self.preview_panel.show_placeholder("")
             self.diff_panel.set_message("No editable cell selected.")
-            self.tabs.setCurrentIndex(0)
-            self.right_stack.setCurrentIndex(0)
+            self.tabs.setCurrentIndex(TAB_ROW)
+            self.right_stack.setCurrentWidget(self.diff_panel)
         finally:
             self._updating_ui = previous
         self.scope_model.refresh()
@@ -642,6 +829,10 @@ class MainWindow(QMainWindow):
             row = session.fetch_row(info, key)
         except sqlite3.Error:
             row = None
+        if row is not None:
+            buffer = self._current_buffer()
+            if buffer is not None:
+                row = buffer.overlay_row(info, key, row)
         if row is None:
             return f"{key_text}  ·  (row unavailable)"
         snippet = ""
@@ -698,6 +889,7 @@ class MainWindow(QMainWindow):
         self._go_to_key(keys[target - 1])
 
     def _go_to_key(self, key: tuple[Any, ...]) -> None:
+        self._stage_current_cell()
         keys = self.scope_keys()
         try:
             target = keys.index(key)
@@ -705,15 +897,6 @@ class MainWindow(QMainWindow):
             self.row_panel.sync_jump_text()
             return
         if target == self.current_index:
-            self.row_panel.sync_jump_text()
-            return
-        if not self._confirm_discard():
-            self.row_panel.sync_jump_text()
-            return
-        keys_now = self.scope_keys()
-        try:
-            target = keys_now.index(key)
-        except ValueError:
             self.row_panel.sync_jump_text()
             return
         self.current_index = target
@@ -725,27 +908,47 @@ class MainWindow(QMainWindow):
         if self.db_path is None:
             self.setWindowTitle(APP_NAME)
         else:
-            marker = "● " if self._dirty else ""
+            marker = "● " if self._has_any_pending_edits() else ""
             self.setWindowTitle(f"{marker}{self.db_path} — {APP_NAME}")
 
+    def _update_edits_tab_state(self) -> None:
+        info = self.table_info
+        buffer = self._current_buffer() if info is not None else None
+        if info is None or buffer is None:
+            self.edits_panel.reset()
+            self.tabs.setTabText(TAB_EDITS, "Edits")
+            return
+        cells = buffer.cell_count()
+        update_rows = sum(1 for values in buffer.updates.values() if values)
+        insert_rows = len(buffer.inserts)
+        self.edits_panel.set_state(info.name, cells, buffer.row_count(), update_rows, insert_rows)
+        self.tabs.setTabText(TAB_EDITS, f"Edits ({cells})" if cells else "Edits")
+
     def _update_dirty_ui(self) -> None:
-        self._dirty = bool(
+        info = self.table_info
+        buffer = self._current_buffer() if info is not None else None
+        cell_pending = bool(
             self._cell_editable
             and self.current_row is not None
-            and self.row_panel.editor_text() != self.original_editor_text
+            and buffer is not None
+            and self.current_key is not None
+            and self.current_column is not None
+            and buffer.has_cell(self.current_key, self.current_column)
         )
+        self._dirty = cell_pending
         if self.current_row is None:
             text, color = "No row selected", "#8a93a6"
         elif self.current_column is None:
             text, color = "No editable TEXT column", "#8a93a6"
         elif not self._cell_editable:
             text, color = "Read-only value (BLOB)", "#ffcf7a"
-        elif self._dirty:
-            text, color = "● Unsaved changes", "#ffb454"
+        elif cell_pending:
+            text, color = "● Pending edit", "#ffb454"
         else:
-            text, color = "Saved to DB", "#7dd3a8"
+            text, color = "No pending edit", "#7dd3a8"
         self.row_panel.set_dirty_state(text, color)
-        self.tabs.setTabText(0, "Row Edit ●" if self._dirty else "Row Edit")
+        self.tabs.setTabText(TAB_ROW, "Row Edit")
+        self._update_edits_tab_state()
         self._update_window_title()
         self._update_actions()
 
@@ -756,14 +959,24 @@ class MainWindow(QMainWindow):
         has_row = has_table and self.current_row is not None and 0 <= self.current_index < count
         editable_cell = has_row and self.current_column is not None and self._cell_editable
         has_text_columns = bool(info is not None and info.editable_columns)
+        buffer = self._current_buffer() if has_table else None
+        has_pending = bool(buffer is not None and buffer.has_changes())
+        cell_pending = bool(
+            editable_cell
+            and buffer is not None
+            and self.current_key is not None
+            and self.current_column is not None
+            and buffer.has_cell(self.current_key, self.current_column)
+        )
 
-        self.save_action.setEnabled(editable_cell and self._dirty)
-        self.revert_action.setEnabled(editable_cell)
+        self.apply_action.setEnabled(has_pending)
+        self.discard_action.setEnabled(has_pending)
+        self.revert_action.setEnabled(cell_pending)
         self.prev_action.setEnabled(has_row and self.current_index > 0)
         self.next_action.setEnabled(has_row and self.current_index < count - 1)
         self.row_panel.set_action_states(
-            can_save=editable_cell and self._dirty,
-            can_revert=editable_cell,
+            can_apply=has_pending,
+            can_revert=cell_pending,
             can_prev=has_row and self.current_index > 0,
             can_next=has_row and self.current_index < count - 1,
             can_jump=has_row,
@@ -798,25 +1011,28 @@ class MainWindow(QMainWindow):
                 self.current_index = -1
                 self.current_key = None
                 self.current_row = None
+                self.current_base_row = None
                 self.current_column = None
             else:
                 if count == 0:
                     self.current_index = -1
                     self.current_key = None
                     self.current_row = None
+                    self.current_base_row = None
                 else:
                     if self.current_index < 0 or self.current_index >= count:
                         self.current_index = min(max(self.current_index, 0), count - 1)
                     key = keys[self.current_index]
                     try:
-                        row = session.fetch_row(info, key)
+                        base_row = session.fetch_row(info, key)
                     except sqlite3.Error as exc:
-                        row = None
+                        base_row = None
                         error_message = f"Could not read the current row.\n\n{exc}"
-                    if row is None:
+                    if base_row is None:
                         self.current_index = -1
                         self.current_key = None
                         self.current_row = None
+                        self.current_base_row = None
                         if error_message is None:
                             error_message = (
                                 "The selected row could not be found. The database may have changed externally; "
@@ -824,7 +1040,11 @@ class MainWindow(QMainWindow):
                             )
                     else:
                         self.current_key = key
-                        self.current_row = row
+                        self.current_base_row = base_row
+                        buffer = self._current_buffer()
+                        self.current_row = (
+                            buffer.overlay_row(info, key, base_row) if buffer is not None else base_row
+                        )
                 if self.current_column not in info.editable_columns:
                     self.current_column = info.editable_columns[0] if info.editable_columns else None
             self._update_navigation_ui()
@@ -875,10 +1095,17 @@ class MainWindow(QMainWindow):
                 self.row_panel.show_placeholder("BLOB value — not editable.")
                 self.row_panel.set_info_text(f"BLOB value · {len(value)} bytes · read-only")
                 return
-            raw = "" if value is None else (value if isinstance(value, str) else str(value))
-            self._current_eol = detect_eol(raw)
-            normalized = normalize_newlines(raw)
-            self.original_editor_text = normalized
+            base_row = self.current_base_row
+            base_value = base_row[column_index] if base_row is not None else value
+            if isinstance(base_value, (bytes, bytearray, memoryview)):
+                self.row_panel.show_placeholder("BLOB value — not editable.")
+                self.row_panel.set_info_text(f"BLOB value · {len(base_value)} bytes · read-only")
+                return
+            working_raw = "" if value is None else (value if isinstance(value, str) else str(value))
+            base_raw = "" if base_value is None else (base_value if isinstance(base_value, str) else str(base_value))
+            self._current_eol = detect_eol(working_raw)
+            self.original_editor_text = normalize_newlines(base_raw)
+            normalized = normalize_newlines(working_raw)
             self._cell_editable = True
             self.row_panel.show_text(normalized)
         finally:
@@ -899,15 +1126,53 @@ class MainWindow(QMainWindow):
         self.row_panel.set_info_text(f"{chars:,} chars · {lines:,} lines · newline: {eol_label}")
 
     def _update_metadata_header(self) -> None:
+        info = self.table_info
+        hidden = set()
+        if info is not None:
+            hidden = {
+                cname
+                for (tbl, cname), s in self._column_settings.items()
+                if tbl == info.name and s.get("hidden", False)
+            }
         self.row_panel.set_metadata(
-            self.table_info, self.current_row, self.current_column, self.filter_spec is not None
+            info, self.current_row, self.current_column, self.filter_spec is not None, hidden_columns=hidden
         )
 
     # -- editor events, save, revert ---------------------------------------
 
+    def _stage_current_cell(self) -> None:
+        """Auto-stage the editor contents into the current table's pending buffer."""
+        if self._updating_ui:
+            return
+        info = self.table_info
+        session = self.session
+        key = self.current_key
+        column = self.current_column
+        base_row = self.current_base_row
+        if (
+            info is None
+            or session is None
+            or key is None
+            or column is None
+            or base_row is None
+            or not self._cell_editable
+        ):
+            return
+        buffer = self._current_buffer()
+        if buffer is None:
+            return
+        text = self.row_panel.editor_text()
+        if text == self.original_editor_text:
+            buffer.discard_cell(key, column)
+        else:
+            new_raw = text if self._current_eol == "\n" else text.replace("\n", self._current_eol)
+            buffer.set_cell(session, info, key, column, new_raw, base_row=base_row)
+        self.current_row = buffer.overlay_row(info, key, base_row)
+
     def _on_editor_text_changed(self) -> None:
         if self._updating_ui:
             return
+        self._stage_current_cell()
         self._update_editor_info()
         self._update_dirty_ui()
         self._cell_diff_timer.start()
@@ -919,9 +1184,7 @@ class MainWindow(QMainWindow):
         if name not in info.editable_columns:
             self._sync_column_selection()
             return
-        if not self._confirm_discard():
-            self._sync_column_selection()
-            return
+        self._stage_current_cell()
         info = self.table_info
         if info is None or name not in info.editable_columns:
             self._sync_column_selection()
@@ -948,97 +1211,156 @@ class MainWindow(QMainWindow):
                 self.dock.set_current_column(self.current_column)
                 self.row_panel.set_current_column(self.current_column)
         else:
-            self.statusBar().showMessage(f"'{name}' is {column.type_label} — read-only metadata.", 4000)
+            self.statusBar().showMessage(
+                f"'{name}' is {column.type_label} — {column.read_only_reason}.", 4000
+            )
             self.dock.set_current_column(self.current_column)
 
-    def _discard_current_edit(self) -> None:
-        if not self._cell_editable:
-            return
-        self.row_panel.set_editor_text_silent(self.original_editor_text)
-        self._refresh_cell_ui()
-
     def _confirm_discard(self) -> bool:
-        """Return True if it is safe to leave the current unsaved edit."""
-        if not self._dirty:
+        """Confirm discarding all in-memory edits before opening another DB or closing."""
+        pending = [
+            (name, buffer.cell_count())
+            for name, buffer in self._edit_buffers.items()
+            if buffer.has_changes()
+        ]
+        if not pending:
             return True
+        total = sum(cells for _name, cells in pending)
+        table_count = len(pending)
         box = QMessageBox(self)
         box.setIcon(QMessageBox.Icon.Question)
-        box.setWindowTitle("Unsaved changes")
-        box.setText("Save your edit to the current cell?")
-        info = self.table_info
-        if info is not None and self.current_column is not None:
-            box.setInformativeText(
-                f"{info.name}.{self.current_column} has unsaved changes. Save them before continuing?"
-            )
-        save_button = box.addButton("Save", QMessageBox.ButtonRole.AcceptRole)
-        discard_button = box.addButton("Discard", QMessageBox.ButtonRole.DestructiveRole)
+        box.setWindowTitle("Unapplied pending edits")
+        box.setText(
+            f"You have {total:,} unapplied pending edit(s) across {table_count} table(s)."
+        )
+        box.setInformativeText(
+            "Continuing will discard these edits without writing them to the database. "
+            "Apply them from the Edits tab first if you want to keep them."
+        )
+        discard_button = box.addButton("Discard and Continue", QMessageBox.ButtonRole.DestructiveRole)
         cancel_button = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
-        box.setDefaultButton(save_button)
+        box.setDefaultButton(cancel_button)
         box.setEscapeButton(cancel_button)
         box.exec()
-        clicked = box.clickedButton()
-        if clicked is save_button:
-            return self._save_current_cell()
-        if clicked is discard_button:
-            self._discard_current_edit()
+        if box.clickedButton() is discard_button:
+            self._edit_buffers.clear()
+            self._update_dirty_ui()
             return True
         return False
 
-    def _save_current_cell(self) -> bool:
-        if not self._dirty:
-            return True
+    def _apply_pending_edits(self) -> bool:
+        """Apply the current table's pending edits with one backup and one transaction."""
+        self._stage_current_cell()
         info = self.table_info
         session = self.session
-        column_name = self.current_column
-        key = self.current_key
-        if info is None or session is None or column_name is None or key is None or self.current_row is None:
-            return False
-        if not self._cell_editable:
+        buffer = self._current_buffer()
+        if info is None or session is None or buffer is None or not buffer.has_changes():
+            self.statusBar().showMessage("No pending edits to apply for this table.", 4000)
             return True
-        editor_text = self.row_panel.editor_text()
-        new_raw = editor_text if self._current_eol == "\n" else editor_text.replace("\n", self._current_eol)
+        cells = buffer.cell_count()
+        rows = buffer.row_count()
+        update_rows = sum(1 for values in buffer.updates.values() if values)
+        insert_rows = len(buffer.inserts)
+        backup_message = (
+            "A timestamped backup will be created first. All pending cell edits, bulk replacements, "
+            "and imports for this table will be written in one transaction."
+            if self.auto_backup_action.isChecked()
+            else "All pending cell edits, bulk replacements, and imports for this table will be "
+            "written in one transaction. No automatic backup will be created."
+        )
+        confirm = QMessageBox.question(
+            self,
+            "Apply pending edits",
+            f"Apply all pending edits to '{info.name}'?\n\n"
+            f"{cells:,} cell(s) across {rows:,} row(s)\n"
+            f"{update_rows:,} update row(s) · {insert_rows:,} insert row(s)\n\n"
+            f"{backup_message}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return False
+        backup_path: Path | None = None
+        if self.auto_backup_action.isChecked():
+            try:
+                backup_path = session.create_backup()
+            except Exception as exc:
+                QMessageBox.critical(
+                    self,
+                    "Backup failed",
+                    f"The safety backup could not be created. No changes were written.\n\n{exc}",
+                )
+                return False
+        preferred_keys = buffer.applied_keys(info)
         try:
-            session.write_rows(info, updates=[(key, {column_name: new_raw})])
+            buffer.apply(session, info)
         except Exception as exc:
             QMessageBox.critical(
                 self,
-                "Save failed",
-                f"Could not save {info.name}.{column_name}. No changes were written.\n\n{exc}",
+                "Apply failed",
+                f"The transaction was rolled back; no pending edits were written.\n\n{exc}",
             )
             return False
-
-        new_key = key
-        if not info.uses_rowid and column_name in info.locator_columns:
-            position = info.locator_columns.index(column_name)
-            new_key = tuple(new_raw if index == position else value for index, value in enumerate(key))
-        if self._pending_import is not None:
-            self._pending_import = None
-            self.preview_panel.hide_import_actions()
-        self.statusBar().showMessage(f"Saved {info.name}.{column_name} (row {self.current_index + 1}).", 5000)
-        self._refresh_data_view(preferred_keys=[new_key, key] if new_key != key else [key])
+        buffer.discard_all()
+        self._pending_import = None
+        self.preview_panel.hide_import_actions()
+        self._bulk_replace_valid = False
+        self._bulk_changes = []
+        self._bulk_changed_rows = 0
+        self.statusBar().showMessage(
+            f"Applied {cells:,} pending edit(s) across {rows:,} row(s)"
+            + (f". Backup: {backup_path}" if backup_path else ""),
+            10000,
+        )
+        self._refresh_data_view(preferred_keys=preferred_keys)
         return True
+
+    def _discard_pending_edits(self) -> None:
+        """Discard every pending edit for the current table after confirmation."""
+        self._stage_current_cell()
+        info = self.table_info
+        buffer = self._current_buffer()
+        if info is None or buffer is None or not buffer.has_changes():
+            self.statusBar().showMessage("No pending edits to discard for this table.", 4000)
+            return
+        cells = buffer.cell_count()
+        confirm = QMessageBox.question(
+            self,
+            "Discard pending edits",
+            f"Discard {cells:,} pending edit(s) for '{info.name}'?\n\n"
+            "This cannot be undone. The database has not been changed.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        if confirm != QMessageBox.StandardButton.Yes:
+            return
+        buffer.discard_all()
+        self._load_current_row()
+        if self.tabs.currentIndex() == TAB_EDITS:
+            self._refresh_edits_preview()
+        self.statusBar().showMessage(f"Discarded pending edits for '{info.name}'.", 4000)
 
     def _revert_current_cell(self) -> None:
         info = self.table_info
         session = self.session
         key = self.current_key
-        if info is None or session is None or key is None or self.current_column is None or self.current_row is None:
+        column = self.current_column
+        if info is None or session is None or key is None or column is None or self.current_row is None:
             return
-        try:
-            row = session.fetch_row(info, key)
-        except sqlite3.Error as exc:
-            QMessageBox.critical(self, "Revert failed", f"Could not read the database value.\n\n{exc}")
+        buffer = self._current_buffer()
+        if buffer is None:
             return
-        if row is None:
-            QMessageBox.warning(self, "Row unavailable", "The row no longer exists in the database.")
-            self._refresh_data_view(fallback_index=self.current_index)
-            return
-        self.current_row = row
-        self._show_cell_for_column()
-        self._update_metadata_header()
-        self._refresh_cell_ui()
-        self._update_actions()
-        self.statusBar().showMessage("Reverted to the database value.", 3000)
+        buffer.discard_cell(key, column)
+        self._load_current_row()
+        self.statusBar().showMessage("Reverted cell to the database value.", 3000)
+
+    def _save_current_cell(self) -> bool:
+        """Legacy alias for the staged workflow: apply all pending edits."""
+        return self._apply_pending_edits()
+
+    def _discard_current_edit(self) -> None:
+        """Legacy alias for the staged workflow: revert the current cell to DB."""
+        self._revert_current_cell()
 
     def _update_cell_diff(self) -> None:
         self._cell_diff_timer.stop()
@@ -1068,24 +1390,21 @@ class MainWindow(QMainWindow):
         session = self.session
         if info is None or session is None:
             return
+        self._stage_current_cell()
         mode = self.filter_bar.mode()
         pattern = self.filter_bar.pattern()
         if mode in ("substring", "regex") and pattern == "":
             self._clear_filter()
             return
+        buffer = self._current_buffer()
         try:
             spec = build_filter_spec(mode, pattern, self.filter_bar.column(), self.filter_bar.case_sensitive())
-            keys = compute_filtered_keys(session, info, spec)
+            keys = compute_filtered_keys(
+                session, info, spec, row_overrides=buffer.updates if buffer is not None else None
+            )
         except ValueError as exc:
             QMessageBox.warning(self, "Invalid filter", f"The filter could not be applied:\n{exc}")
             return
-        except sqlite3.Error as exc:
-            QMessageBox.critical(self, "Filter failed", f"Could not scan the table for matches.\n\n{exc}")
-            return
-        if not self._confirm_discard():
-            return
-        try:
-            keys = compute_filtered_keys(session, info, spec)
         except sqlite3.Error as exc:
             QMessageBox.critical(self, "Filter failed", f"Could not scan the table for matches.\n\n{exc}")
             return
@@ -1103,14 +1422,14 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Filter applied · {len(keys):,} matching row(s)", 5000)
 
     def _clear_filter(self) -> None:
-        if self.table_info is None:
+        info = self.table_info
+        if info is None:
             return
         if self.filter_spec is None:
             self.filter_bar.reset()
             self._update_actions()
             return
-        if not self._confirm_discard():
-            return
+        self._stage_current_cell()
         old_key = self.current_key
         old_index = self.current_index
         self.filter_spec = None
@@ -1159,7 +1478,7 @@ class MainWindow(QMainWindow):
         self._bulk_preview_timer.stop()
         self._pending_import = None
         self.preview_panel.hide_import_actions()
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentIndex() == TAB_BULK:
             self._display_bulk_placeholder("Previewing changes…")
             self._bulk_preview_timer.start()
         else:
@@ -1172,7 +1491,7 @@ class MainWindow(QMainWindow):
         self._bulk_preview_timer.stop()
         self._pending_import = None
         self.preview_panel.hide_import_actions()
-        self.right_stack.setCurrentIndex(1)
+        self.right_stack.setCurrentWidget(self.preview_panel)
         self._compute_bulk_preview(show_errors=True)
 
     def _compute_bulk_preview(self, show_errors: bool = True) -> None:
@@ -1208,6 +1527,7 @@ class MainWindow(QMainWindow):
             if show_errors:
                 QMessageBox.warning(self, "Invalid search pattern", str(exc))
             return
+        buffer = self._current_buffer()
         try:
             result = compute_bulk_preview(
                 session,
@@ -1216,6 +1536,7 @@ class MainWindow(QMainWindow):
                 spec,
                 self.bulk_panel.target_column(),
                 filtered=self.filter_spec is not None,
+                row_overrides=buffer.updates if buffer is not None else None,
             )
         except ValueError as exc:
             self._display_bulk_placeholder("Invalid find/replace pattern.")
@@ -1243,10 +1564,13 @@ class MainWindow(QMainWindow):
         self.preview_panel.show_replace_preview(summary, result.changes)
         self._update_actions()
 
-    def _apply_bulk_changes(self) -> None:
+    def _stage_bulk_changes(self) -> None:
+        """Stage previewed bulk replacements into the pending edits buffer."""
+        self._stage_current_cell()
         info = self.table_info
         session = self.session
-        if info is None or session is None or self._pending_import is not None:
+        buffer = self._current_buffer()
+        if info is None or session is None or buffer is None or self._pending_import is not None:
             return
         if not self._bulk_replace_valid or not self._bulk_changes:
             self._compute_bulk_preview(show_errors=True)
@@ -1254,46 +1578,22 @@ class MainWindow(QMainWindow):
                 return
         changes = list(self._bulk_changes)
         changed_rows = self._bulk_changed_rows
-        confirm = QMessageBox.question(
-            self,
-            "Apply bulk changes",
-            f"Apply {len(changes):,} change(s) across {changed_rows:,} row(s) to '{info.name}'?\n\n"
-            "A timestamped backup will be created before writing.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            backup_path = session.create_backup()
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Backup failed",
-                f"The safety backup could not be created. No changes were written.\n\n{exc}",
-            )
-            return
-        try:
-            apply_replace_changes(session, info, changes)
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Bulk update failed",
-                f"The transaction was rolled back; none of this batch was saved.\n\n{exc}",
-            )
-            return
-
+        staged = buffer.stage_preview_changes(session, info, changes)
         self._pending_import = None
         self.preview_panel.hide_import_actions()
         self._bulk_replace_valid = False
         self._bulk_changes = []
         self._bulk_changed_rows = 0
-        old_key = self.current_key
-        self._refresh_data_view(preferred_keys=[old_key] if old_key is not None else [])
+        self._load_current_row()
         self.statusBar().showMessage(
-            f"Applied {len(changes):,} change(s) across {changed_rows:,} row(s). Backup: {backup_path}",
-            10000,
+            f"Staged {staged:,} replacement(s) from {changed_rows:,} row(s) into pending edits for '{info.name}'.",
+            6000,
         )
+        if self.tabs.currentIndex() != TAB_EDITS:
+            self.tabs.setCurrentIndex(TAB_EDITS)
+        else:
+            self._refresh_edits_preview()
+        self._update_actions()
 
     def _refresh_data_view(
         self,
@@ -1315,9 +1615,12 @@ class MainWindow(QMainWindow):
                 f"The change was saved, but the row list could not be reloaded.\n\n{exc}",
             )
             return
+        buffer = self._current_buffer()
         if self.filter_spec is not None:
             try:
-                self.filtered_keys = compute_filtered_keys(session, info, self.filter_spec)
+                self.filtered_keys = compute_filtered_keys(
+                    session, info, self.filter_spec, row_overrides=buffer.updates if buffer is not None else None
+                )
             except sqlite3.Error as exc:
                 QMessageBox.warning(
                     self,
@@ -1347,38 +1650,82 @@ class MainWindow(QMainWindow):
         self._load_current_row()
         self.scope_model.refresh()
         self._update_filter_summary()
-        if self._pending_import is not None:
-            self._display_import_preview(self._pending_import)
-        elif self.tabs.currentIndex() == 1:
-            self._compute_bulk_preview(show_errors=False)
-        else:
-            self._display_bulk_placeholder("Switch to Bulk Pass to preview replacements.")
-        self._update_actions()
-
-    def _after_scope_change_bulk(self) -> None:
-        if self._pending_import is not None:
-            self._bulk_replace_valid = False
-            self._update_actions()
-            return
-        if self.tabs.currentIndex() == 1:
-            self._compute_bulk_preview(show_errors=True)
-        else:
-            self._display_bulk_placeholder("Switch to Bulk Pass to preview replacements.")
-            self._update_actions()
-
-    def _on_tab_changed(self, index: int) -> None:
-        if self._updating_ui:
-            return
-        self.right_stack.setCurrentIndex(index)
-        if self.table_info is None:
-            return
-        if index == 1:
+        tab_index = self.tabs.currentIndex()
+        if tab_index == TAB_EDITS:
+            self._refresh_edits_preview()
+        elif tab_index == TAB_BULK:
             if self._pending_import is not None:
                 self._display_import_preview(self._pending_import)
             else:
                 self._compute_bulk_preview(show_errors=False)
         else:
+            self._display_bulk_placeholder("Switch to Bulk Pass to preview replacements.")
             self._update_cell_diff()
+        self._update_actions()
+
+    def _after_scope_change_bulk(self) -> None:
+        if self.tabs.currentIndex() == TAB_EDITS:
+            self._refresh_edits_preview()
+            self._update_actions()
+            return
+        if self._pending_import is not None:
+            self._bulk_replace_valid = False
+            self._update_actions()
+            return
+        if self.tabs.currentIndex() == TAB_BULK:
+            self._compute_bulk_preview(show_errors=True)
+        else:
+            self._display_bulk_placeholder("Switch to Bulk Pass to preview replacements.")
+            self._update_actions()
+
+    def _refresh_edits_preview(self) -> None:
+        """Render the current table's pending edits in the Edits tab preview."""
+        self._update_edits_tab_state()
+        self._update_window_title()
+        if self.tabs.currentIndex() != TAB_EDITS:
+            return
+        info = self.table_info
+        session = self.session
+        buffer = self._current_buffer()
+        if info is None or session is None or buffer is None:
+            self.preview_panel.show_placeholder("Open a table to view pending edits.", title="Pending edits")
+            return
+        if not buffer.has_changes():
+            self.preview_panel.show_placeholder(
+                f"No pending edits for '{info.name}'. Cell edits, bulk replacements, and imports are auto-staged here.",
+                title="Pending edits",
+            )
+            self._update_actions()
+            return
+        update_rows = sum(1 for values in buffer.updates.values() if values)
+        insert_rows = len(buffer.inserts)
+        summary = (
+            f"{buffer.cell_count():,} cell(s) · {update_rows:,} update row(s) · {insert_rows:,} insert row(s)"
+        )
+        changes = buffer.preview_changes(session, info, ordered_keys=self.all_keys)
+        self.preview_panel.show_edits_preview(summary, changes)
+        self._update_actions()
+
+    def _on_tab_changed(self, index: int) -> None:
+        if self._updating_ui:
+            return
+        if index == TAB_ROW:
+            self.right_stack.setCurrentWidget(self.diff_panel)
+            if self.table_info is not None:
+                self._update_cell_diff()
+            return
+        self.right_stack.setCurrentWidget(self.preview_panel)
+        if index == TAB_EDITS:
+            self._refresh_edits_preview()
+            return
+        if index == TAB_BULK:
+            if self.table_info is None:
+                self.preview_panel.show_placeholder("Open a table to preview bulk changes.")
+                return
+            if self._pending_import is not None:
+                self._display_import_preview(self._pending_import)
+            else:
+                self._compute_bulk_preview(show_errors=False)
 
     def _on_match_activated(self, index: Any) -> None:
         if not index.isValid() or self.table_info is None:
@@ -1388,8 +1735,7 @@ class MainWindow(QMainWindow):
         if row < 0 or row >= len(keys):
             return
         key = keys[row]
-        if not self._confirm_discard():
-            return
+        self._stage_current_cell()
         keys_now = self.scope_keys()
         try:
             target = keys_now.index(key)
@@ -1397,8 +1743,33 @@ class MainWindow(QMainWindow):
             return
         self.current_index = target
         self._load_current_row()
-        self.tabs.setCurrentIndex(0)
-        self.right_stack.setCurrentIndex(0)
+        self.tabs.setCurrentIndex(TAB_ROW)
+        self.right_stack.setCurrentWidget(self.diff_panel)
+
+    def _on_preview_change_activated(self, index: QModelIndex) -> None:
+        if self.tabs.currentIndex() != TAB_EDITS or self.table_info is None:
+            return
+        change = self.preview_panel.preview_model.change_at(index)
+        if change is None:
+            return
+        if change.key is None:
+            self.statusBar().showMessage("Inserted rows appear after applying the pending edits.", 4000)
+            return
+        keys = self.scope_keys()
+        try:
+            target = keys.index(change.key)
+        except ValueError:
+            self.statusBar().showMessage(
+                "That row is outside the current filter scope; clear the filter to open it.", 5000
+            )
+            return
+        self._stage_current_cell()
+        self.current_index = target
+        if change.column in self.table_info.editable_columns:
+            self.current_column = change.column
+        self.tabs.setCurrentIndex(TAB_ROW)
+        self._load_current_row()
+        self.right_stack.setCurrentWidget(self.diff_panel)
 
     # -- import: preview and apply -----------------------------------------
 
@@ -1414,8 +1785,10 @@ class MainWindow(QMainWindow):
         self._pending_import = None
         self.preview_panel.hide_import_actions()
         self._update_actions()
-        if self.tabs.currentIndex() == 1:
+        if self.tabs.currentIndex() == TAB_BULK:
             self._compute_bulk_preview(show_errors=False)
+        elif self.tabs.currentIndex() == TAB_EDITS:
+            self._refresh_edits_preview()
         else:
             self._display_bulk_placeholder("Switch to Bulk Pass to preview replacements.")
 
@@ -1459,70 +1832,50 @@ class MainWindow(QMainWindow):
         if plan is None:
             return
         self._bulk_preview_timer.stop()
+        self._stage_current_cell()
         self._pending_import = plan
         self._bulk_replace_valid = False
         self._bulk_changes = []
         self._bulk_changed_rows = 0
+        self.tabs.setCurrentIndex(TAB_BULK)
         self._display_import_preview(plan)
-        self.tabs.setCurrentIndex(1)
-        self.right_stack.setCurrentIndex(1)
+        self.right_stack.setCurrentWidget(self.preview_panel)
         self._update_actions()
         if plan.has_changes():
             self.statusBar().showMessage(
-                f"Import preview ready · {plan.insert_rows:,} insert(s), {plan.update_rows:,} update(s)", 6000
+                f"Import preview ready · {plan.insert_rows:,} insert(s), {plan.update_rows:,} update(s) "
+                "· add to Edits before applying",
+                6000,
             )
         else:
             self.statusBar().showMessage("Import preview ready · no changes needed.", 6000)
 
-    def _apply_import(self) -> None:
+    def _stage_import_plan(self) -> None:
         plan = self._pending_import
         info = self.table_info
         session = self.session
         if plan is None or info is None or session is None or not plan.has_changes():
             return
-        if not self._confirm_discard():
+        self._stage_current_cell()
+        buffer = self._current_buffer()
+        if buffer is None or self._pending_import is not plan:
             return
-        if self._pending_import is not plan:
-            return
-        confirm = QMessageBox.question(
-            self,
-            "Apply import",
-            f"Apply the previewed import to '{info.name}'?\n\n"
-            f"{plan.insert_rows:,} insert(s) · {plan.update_rows:,} update(s)\n"
-            "A timestamped backup will be created before writing.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if confirm != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            backup_path = session.create_backup()
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Backup failed",
-                f"The safety backup could not be created. No changes were written.\n\n{exc}",
-            )
-            return
-        try:
-            apply_import_plan(session, info, plan)
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Import failed",
-                f"The import transaction was rolled back; no import changes were saved.\n\n{exc}",
-            )
-            return
-
-        old_key = self.current_key
+        buffer.stage_import_plan(session, info, plan)
         self._pending_import = None
         self.preview_panel.hide_import_actions()
-        self._refresh_data_view(preferred_keys=[old_key] if old_key is not None else [])
+        self._bulk_replace_valid = False
+        self._bulk_changes = []
+        self._bulk_changed_rows = 0
+        self._load_current_row()
         self.statusBar().showMessage(
-            f"Import committed: {plan.insert_rows:,} insert(s), {plan.update_rows:,} update(s). "
-            f"Backup: {backup_path}",
-            10000,
+            f"Staged import into pending edits: {plan.insert_rows:,} insert(s), {plan.update_rows:,} update(s).",
+            6000,
         )
+        if self.tabs.currentIndex() != TAB_EDITS:
+            self.tabs.setCurrentIndex(TAB_EDITS)
+        else:
+            self._refresh_edits_preview()
+        self._update_actions()
 
     # -- export ------------------------------------------------------------
 

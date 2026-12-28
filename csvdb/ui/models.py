@@ -77,6 +77,15 @@ class PreviewTableModel(QAbstractTableModel):
         self._changes = list(changes)
         self.endResetModel()
 
+    def change_at(self, index: QModelIndex) -> PreviewChange | None:
+        """Return the preview change for a model index, if any."""
+        if not index.isValid():
+            return None
+        row = index.row()
+        if row < 0 or row >= len(self._changes):
+            return None
+        return self._changes[row]
+
     def rowCount(self, parent: QModelIndex = QModelIndex()) -> int:  # noqa: N802
         return 0 if parent.isValid() else len(self._changes)
 

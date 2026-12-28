@@ -35,6 +35,7 @@ def compute_bulk_preview(
     spec: ReplaceSpec,
     target_column: str | None,
     filtered: bool,
+    row_overrides: dict[tuple[Any, ...], dict[str, Any]] | None = None,
 ) -> BulkPreview:
     """Compute every cell change for the given rows. Raises ValueError on bad replacements."""
     if target_column is not None:
@@ -51,6 +52,14 @@ def compute_bulk_preview(
         row = session.fetch_row(info, key)
         if row is None:
             continue
+        if row_overrides and key in row_overrides:
+            values = list(row)
+            for column, replacement in row_overrides[key].items():
+                try:
+                    values[info.column_index(column)] = replacement
+                except KeyError:
+                    continue
+            row = tuple(values)
         row_ref: str | None = None
         row_changed = False
         for column_index in target_indices:

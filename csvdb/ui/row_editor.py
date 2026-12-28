@@ -30,7 +30,7 @@ class RowEditorPanel(QWidget):
     navigate_requested = Signal(int)
     jump_requested = Signal(int)
     column_selected = Signal(str)
-    save_requested = Signal()
+    apply_all_requested = Signal()
     revert_requested = Signal()
     text_changed = Signal()
     message = Signal(str)
@@ -50,6 +50,8 @@ class RowEditorPanel(QWidget):
         nav.setSpacing(6)
         self.prev_btn = QPushButton("◀ Prev", self)
         self.next_btn = QPushButton("Next ▶", self)
+        self.prev_btn.setMinimumWidth(95)
+        self.next_btn.setMinimumWidth(95)
         self.prev_btn.clicked.connect(lambda: self.navigate_requested.emit(-1))
         self.next_btn.clicked.connect(lambda: self.navigate_requested.emit(1))
         nav.addWidget(self.prev_btn)
@@ -64,6 +66,7 @@ class RowEditorPanel(QWidget):
         self.jump_edit.returnPressed.connect(self._on_jump)
         nav.addWidget(self.jump_edit)
         self.go_btn = QPushButton("Go", self)
+        self.go_btn.setMinimumWidth(60)
         self.go_btn.clicked.connect(self._on_jump)
         nav.addWidget(self.go_btn)
         nav.addStretch(1)
@@ -91,6 +94,7 @@ class RowEditorPanel(QWidget):
         self.metadata_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.metadata_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.metadata_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.metadata_scroll.setWidgetResizable(False)
         self.metadata_container = QWidget(self.metadata_scroll)
         self.metadata_layout = QHBoxLayout(self.metadata_container)
         self.metadata_layout.setContentsMargins(0, 0, 0, 0)
@@ -115,14 +119,16 @@ class RowEditorPanel(QWidget):
 
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
-        self.revert_btn = QPushButton("Revert to DB Value", self)
+        self.revert_btn = QPushButton("Revert Cell to DB", self)
         self.revert_btn.clicked.connect(lambda _checked=False: self.revert_requested.emit())
-        self.save_btn = QPushButton("Save Cell (Ctrl+S)", self)
-        self.save_btn.setProperty("accent", True)
-        self.save_btn.clicked.connect(lambda _checked=False: self.save_requested.emit())
+        self.apply_all_btn = QPushButton("Apply All Edits (Ctrl+S)", self)
+        self.apply_all_btn.setProperty("accent", True)
+        self.apply_all_btn.clicked.connect(lambda _checked=False: self.apply_all_requested.emit())
+        for b in (self.revert_btn, self.apply_all_btn):
+            b.setMinimumWidth(180)
         buttons.addWidget(self.revert_btn)
         buttons.addStretch(1)
-        buttons.addWidget(self.save_btn)
+        buttons.addWidget(self.apply_all_btn)
         layout.addLayout(buttons)
 
     # -- navigation --------------------------------------------------------
@@ -210,7 +216,9 @@ class RowEditorPanel(QWidget):
         row: tuple[object, ...] | None,
         current_column: str | None,
         filter_active: bool,
+        hidden_columns: set[str] | None = None,
     ) -> None:
+        hidden_columns = hidden_columns or set()
         clear_layout(self.metadata_layout)
         if info is None or row is None:
             if info is None:
@@ -227,6 +235,8 @@ class RowEditorPanel(QWidget):
             self.metadata_layout.addStretch(1)
             return
         for index, column in enumerate(info.columns):
+            if column.name in hidden_columns:
+                continue
             value = row[index]
             preview = value_preview(value, 64)
             tooltip = f"{column.name} ({column.type_label})\n{value_preview(value, 4000)}"
@@ -234,8 +244,10 @@ class RowEditorPanel(QWidget):
             if column.editable:
                 chip.setObjectName("metaChipEditable")
                 chip.setProperty("active", column.name == current_column)
-                chip.setText(f"{column.name}  ·  {column.type_label}\n{preview}")
-                chip.setToolTip(tooltip + "\nEditable TEXT column — click to edit")
+                key_note = " · primary key" if column.is_primary_key else ""
+                chip.setText(f"{column.name}  ·  {column.type_label}{key_note}\n{preview}")
+                edit_note = "Editable primary key — staged in pending edits" if column.is_primary_key else "Editable TEXT column — click to edit"
+                chip.setToolTip(tooltip + "\n" + edit_note)
                 chip.clicked.connect(lambda _checked=False, name=column.name: self.column_selected.emit(name))
                 chip.setCursor(Qt.CursorShape.PointingHandCursor)
             else:
@@ -244,7 +256,7 @@ class RowEditorPanel(QWidget):
                 chip.setToolTip(tooltip + "\nRead-only metadata")
                 chip.setCursor(Qt.CursorShape.ArrowCursor)
             chip.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-            chip.setMinimumWidth(120)
+            chip.setMinimumWidth(140)
             chip.setMaximumWidth(290)
             chip.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             self.metadata_layout.addWidget(chip)
@@ -299,7 +311,7 @@ class RowEditorPanel(QWidget):
     def set_action_states(
         self,
         *,
-        can_save: bool,
+        can_apply: bool,
         can_revert: bool,
         can_prev: bool,
         can_next: bool,
@@ -308,7 +320,7 @@ class RowEditorPanel(QWidget):
         editor_read_only: bool,
     ) -> None:
         """Apply enablement and read-only state to the editor controls."""
-        self.save_btn.setEnabled(can_save)
+        self.apply_all_btn.setEnabled(can_apply)
         self.revert_btn.setEnabled(can_revert)
         self.prev_btn.setEnabled(can_prev)
         self.next_btn.setEnabled(can_next)
@@ -335,7 +347,7 @@ class RowEditorPanel(QWidget):
         self.set_dirty_state("No row selected", "#8a93a6")
         self.set_info_text("No table loaded.")
         self.set_action_states(
-            can_save=False,
+            can_apply=False,
             can_revert=False,
             can_prev=False,
             can_next=False,

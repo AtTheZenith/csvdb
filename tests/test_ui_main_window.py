@@ -36,6 +36,7 @@ def _yes_question(monkeypatch) -> None:
 
 
 def test_open_database_loads_first_table_and_backup(window: MainWindow, sample_db: Path, monkeypatch) -> None:
+    window.auto_backup_action.setChecked(True)
     assert window.open_database(sample_db)
     assert window.tables[0] == "blobtext"
     assert window.table_info is not None and window.table_info.name == "blobtext"
@@ -72,7 +73,7 @@ def test_open_empty_database_shows_welcome(window: MainWindow, empty_db: Path) -
     assert window.central_stack.currentWidget() is window.welcome_page
     assert "No user tables were found" in window.welcome_page.message_label.text()
     assert window.dock.tables_list.count() == 0
-    assert window.dock.columns_list.count() == 0
+    assert window.dock.columns_panel.column_names() == []
     assert not window.filter_bar.isEnabled()
     assert not window.save_action.isEnabled()
     assert not window.prev_action.isEnabled() and not window.next_action.isEnabled()
@@ -160,7 +161,7 @@ def test_open_second_database_can_save_dirty_cell(
     assert window.central_stack.currentWidget() is window.welcome_page
     assert window.table_info is None
     assert window.dock.tables_list.count() == 0
-    assert window.dock.columns_list.count() == 0
+    assert window.dock.columns_panel.column_names() == []
     assert window.filter_bar.isEnabled() is False
     assert window.row_panel.editor.isReadOnly()
     assert str(sample_db.resolve()) in window._recent_paths
@@ -170,19 +171,22 @@ def test_open_second_database_can_save_dirty_cell(
 # -- table switching, dirty guards, close ----------------------------------
 
 
-def test_select_table_and_dirty_guard_cancels(window: MainWindow, sample_db: Path, monkeypatch) -> None:
+def test_select_table_preserves_pending_edit_across_tables(window: MainWindow, sample_db: Path, monkeypatch) -> None:
     _open(window, sample_db, table="verses")
     assert window.row_panel.editor.toPlainText() == "foo one"
     window.row_panel.editor.setPlainText("edited")
     assert window._dirty
     assert window.windowTitle().startswith("● ")
-    assert window.tabs.tabText(0) == "Row Edit ●"
+    assert window.tabs.tabText(0) == "Row Edit"
 
-    monkeypatch.setattr(window, "_confirm_discard", lambda: False)
     window.dock.request_select("settings")
-    assert window.table_info is not None and window.table_info.name == "verses"
-    assert window.dock.current_table() == "verses"
+    assert window.table_info is not None and window.table_info.name == "settings"
+    assert window.row_panel.editor.toPlainText() != "edited"
+
+    # pending edit for verses remains in the buffer; switching back restores it
+    window.dock.request_select("verses")
     assert window.row_panel.editor.toPlainText() == "edited"
+    assert window._dirty
 
     window._discard_current_edit()
     assert window.row_panel.editor.toPlainText() == "foo one"
@@ -300,7 +304,7 @@ def test_save_conflict_keeps_edit_and_reports(window: MainWindow, sample_db: Pat
 
     monkeypatch.setattr(QMessageBox, "critical", staticmethod(critical))
     assert window._save_current_cell() is False
-    assert calls and calls[0][0] == "Save failed" and "verses.text" in calls[0][1]
+    assert calls and calls[0][0] == "Apply failed" and "rolled back" in calls[0][1]
     assert window.row_panel.editor.toPlainText() == "conflict"
     assert window._dirty
     assert window.save_action.isEnabled()
@@ -351,9 +355,9 @@ def test_revert_reloads_row_or_handles_missing_row(
     window._revert_current_cell()
     assert calls and calls[0][0] == "Row unavailable"
     assert window.table_info is not None
-    assert window.scope_count() == 2
-    assert window.current_key == (2,)
-    assert window.row_panel.editor.toPlainText() == "foo two"
+    assert window.scope_count() == 3
+    assert window.current_key is None
+    assert window.row_panel.editor.placeholderText() == "This table has no rows."
 
 
 # -- navigation ------------------------------------------------------------
@@ -391,12 +395,11 @@ def test_row_navigation_and_jump(window: MainWindow, sample_db: Path, monkeypatc
     assert "between 1 and 3" in window.statusBar().currentMessage()
 
     window.row_panel.editor.setPlainText("dirty row")
-    monkeypatch.setattr(window, "_confirm_discard", lambda: False)
     window.row_panel.jump_edit.setText("1")
     window.row_panel.go_btn.click()
-    assert window.current_index == 2
-    assert window.row_panel.jump_edit.text() == "3"
-    assert window.row_panel.editor.toPlainText() == "dirty row"
+    assert window.current_index == 0
+    assert window.row_panel.jump_edit.text() == "1"
+    assert window.row_panel.editor.toPlainText() == "foo one"
 
 
 def test_filtered_navigation_uses_scope_keys(window: MainWindow, sample_db: Path, monkeypatch) -> None:
@@ -499,18 +502,10 @@ def test_filter_regex_invalid_and_no_matches(window: MainWindow, sample_db: Path
     assert not window.next_action.isEnabled() and not window.prev_action.isEnabled()
 
 
-def test_filter_apply_respects_discard_guard(window: MainWindow, sample_db: Path, monkeypatch) -> None:
+def test_filter_apply_ignores_discard_guard(window: MainWindow, sample_db: Path, monkeypatch) -> None:
     _open(window, sample_db, table="verses")
     window.row_panel.editor.setPlainText("dirty")
     window.filter_bar.pattern_edit.setText("three")
-    monkeypatch.setattr(window, "_confirm_discard", lambda: False)
-    window.filter_bar.apply_btn.click()
-    assert window.filter_spec is None
-    assert window.scope_count() == 3
-    assert window.row_panel.editor.toPlainText() == "dirty"
-
-    window._discard_current_edit()
-    monkeypatch.setattr(window, "_confirm_discard", lambda: True)
     window.filter_bar.apply_btn.click()
     assert window.filter_spec is not None and window.scope_count() == 1
     assert window.row_panel.editor.toPlainText() == "baz three"
@@ -522,29 +517,29 @@ def test_filter_apply_respects_discard_guard(window: MainWindow, sample_db: Path
 def test_metadata_chips_and_column_chooser(window: MainWindow, sample_db: Path, monkeypatch) -> None:
     _open(window, sample_db, table="verses")
     panel = window.row_panel
-    assert panel.editor_column_combo.count() == 2
+    assert panel.editor_column_combo.count() == 3
     assert window.current_column == "text"
     chips = [chip for chip in panel.metadata_container.findChildren(QPushButton) if chip.objectName().startswith("metaChip")]
     assert len(chips) == 5
     editable_chips = {chip.text().split("  ·  ")[0]: chip for chip in chips if chip.objectName() == "metaChipEditable"}
-    assert set(editable_chips) == {"text", "note"}
+    assert set(editable_chips) == {"text", "note", "num"}
     assert editable_chips["text"].property("active") is True
     read_only_chips = {chip.text().split("  ·  ")[0]: chip for chip in chips if chip.objectName() == "metaChipReadonly"}
-    assert set(read_only_chips) == {"id", "num", "data"}
+    assert set(read_only_chips) == {"id", "data"}
 
     editable_chips["note"].click()
     assert window.current_column == "note"
     assert panel.editor.toPlainText() == "first"
     assert panel.editor_column_combo.currentData() == "note"
-    assert window.dock.columns_list.currentItem().data(Qt.ItemDataRole.UserRole) == "note"
+    assert window.dock.current_selected_column() == "note"
     assert "5 chars · 1 lines" in panel.editor_info_label.text()
 
     panel.editor.setPlainText("edited note")
     monkeypatch.setattr(window, "_confirm_discard", lambda: False)
     panel.editor_column_combo.setCurrentIndex(panel.editor_column_combo.findData("text"))
-    assert window.current_column == "note"
-    assert panel.editor_column_combo.currentData() == "note"
-    assert panel.editor.toPlainText() == "edited note"
+    assert window.current_column == "text"
+    assert panel.editor_column_combo.currentData() == "text"
+    assert panel.editor.toPlainText() == "foo one"
 
     window._discard_current_edit()
     monkeypatch.setattr(window, "_confirm_discard", lambda: True)
@@ -552,25 +547,14 @@ def test_metadata_chips_and_column_chooser(window: MainWindow, sample_db: Path, 
     assert window.current_column == "text"
     assert panel.editor.toPlainText() == "foo one"
 
-    note_item = next(
-        window.dock.columns_list.item(i)
-        for i in range(window.dock.columns_list.count())
-        if window.dock.columns_list.item(i).data(Qt.ItemDataRole.UserRole) == "note"
-    )
-    window.dock.columns_list.itemClicked.emit(note_item)
+    window.dock.column_clicked.emit("note")
     assert window.current_column == "note"
 
-    num_item = next(
-        window.dock.columns_list.item(i)
-        for i in range(window.dock.columns_list.count())
-        if window.dock.columns_list.item(i).data(Qt.ItemDataRole.UserRole) == "num"
-    )
-    window.dock.columns_list.setCurrentItem(num_item)
-    window.dock.columns_list.itemClicked.emit(num_item)
+    window.dock.column_clicked.emit("id")
+    assert "'id' is INTEGER — primary key." in window.statusBar().currentMessage()
     assert window.current_column == "note"
-    assert "read-only metadata" in window.statusBar().currentMessage()
-    assert window.row_panel.editor.toPlainText() == "first"
-    assert window.dock.columns_list.currentItem().data(Qt.ItemDataRole.UserRole) == "note"
+    assert window.row_panel.editor.toPlainText() == "edited note"
+    assert window.dock.current_selected_column() == "note"
 
 
 def test_generated_and_no_text_column_tables(window: MainWindow, sample_db: Path, monkeypatch) -> None:
@@ -589,32 +573,30 @@ def test_generated_and_no_text_column_tables(window: MainWindow, sample_db: Path
     assert window.table_info.editable_columns == ("text",)
     assert window.table_info.column("upper_text").read_only_reason == "generated"
     assert window.row_panel.editor.toPlainText() == "hello"
-    column_texts = [
-        window.dock.columns_list.item(i).text() for i in range(window.dock.columns_list.count())
-    ]
-    assert any("upper_text" in text and "generated" in text for text in column_texts)
-    assert any("text" in text and "editable TEXT" in text for text in column_texts)
+    column_names = window.dock.columns_panel.column_names()
+    assert "upper_text" in column_names
+    assert "text" in column_names
 
     _select_table(window, "numbersonly")
-    assert window.table_info.editable_columns == ()
+    window.dock.column_clicked.emit("n")
+    window.dock.set_current_column("n")
+    assert window.table_info.editable_columns == ("n",)
     assert window.current_row == (1, 10)
-    assert window.row_panel.editor.isReadOnly()
-    assert window.row_panel.editor.placeholderText() == "This table has no editable TEXT columns."
-    assert window.row_panel.dirty_label.text() == "No editable TEXT column"
+    assert not window.row_panel.editor.isReadOnly()
+    assert window.row_panel.editor.toPlainText() == "10"
     assert window.row_panel.editor_column_combo.count() == 1
-    assert window.row_panel.editor_column_combo.currentData() is None
+    assert window.row_panel.editor_column_combo.currentData() == "n"
     assert not window.save_action.isEnabled() and not window.revert_action.isEnabled()
-    assert not window.bulk_panel.find_edit.isEnabled()
-    assert not window.bulk_panel.preview_bulk_btn.isEnabled()
+    assert window.bulk_panel.find_edit.isEnabled()
+    assert window.bulk_panel.preview_bulk_btn.isEnabled()
     assert window.bulk_panel.export_all_btn.isEnabled()
     assert window.bulk_panel.import_key_combo.count() == 2
     assert window.bulk_panel.preview_import_btn.isEnabled()
     assert window.filter_bar.isEnabled()
-    # Substring filter has no TEXT columns to scan, so nothing matches.
+    # Substring filter can scan the editable numeric column.
     window.filter_bar.pattern_edit.setText("x")
     window.filter_bar.apply_btn.click()
     assert window.scope_count() == 0
-    assert window.row_panel.editor.placeholderText() == "This table has no editable TEXT columns."
 
 
 def test_without_rowid_key_edit_and_save_updates_locator(window: MainWindow, sample_db: Path, monkeypatch) -> None:
@@ -659,7 +641,7 @@ def test_without_rowid_key_edit_and_save_updates_locator(window: MainWindow, sam
 def test_bulk_tab_placeholder_and_auto_preview_timer(window: MainWindow, sample_db: Path, monkeypatch) -> None:
     _open(window, sample_db, table="verses")
     assert window.right_stack.currentIndex() == 0
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     assert window.right_stack.currentIndex() == 1
     assert window.preview_panel.summary_label.text() == "Enter find text to preview replacements."
     assert not window.bulk_panel.apply_bulk_btn.isEnabled()
@@ -681,7 +663,7 @@ def test_bulk_tab_placeholder_and_auto_preview_timer(window: MainWindow, sample_
 
     window.tabs.setCurrentIndex(0)
     assert window.right_stack.currentIndex() == 0
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     assert window._bulk_replace_valid
     assert window.preview_panel.preview_model.rowCount() == 2
 
@@ -689,8 +671,9 @@ def test_bulk_tab_placeholder_and_auto_preview_timer(window: MainWindow, sample_
 def test_bulk_apply_updates_database_and_refreshes_scope(
     window: MainWindow, sample_db: Path, monkeypatch
 ) -> None:
+    window.auto_backup_action.setChecked(True)
     _open(window, sample_db, table="verses")
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     window.bulk_panel.find_edit.setText("foo")
     window.bulk_panel.replace_edit.setText("FOO")
     window.bulk_panel.preview_bulk_btn.click()
@@ -705,24 +688,31 @@ def test_bulk_apply_updates_database_and_refreshes_scope(
         texts = [row[0] for row in conn.execute("SELECT text FROM verses ORDER BY id")]
     finally:
         conn.close()
-    assert texts == ["FOO one", "FOO two", "baz three"]
-    assert len(list(sample_db.parent.glob("sample.db.bak.*"))) == len(backups_before) + 1
+    # Staging into Edits does not write yet.
+    assert texts == ["foo one", "foo two", "baz three"]
+    assert len(list(sample_db.parent.glob("sample.db.bak.*"))) == len(backups_before)
     assert window._bulk_changes == []
     assert not window.bulk_panel.apply_bulk_btn.isEnabled()
-    assert window.preview_panel.preview_model.rowCount() == 0
-    assert "No changes" in window.preview_panel.summary_label.text()
+
+    assert window._apply_pending_edits()
+
+    conn = sqlite3.connect(sample_db)
+    try:
+        texts = [row[0] for row in conn.execute("SELECT text FROM verses ORDER BY id")]
+    finally:
+        conn.close()
+    assert texts == ["FOO one", "FOO two", "baz three"]
+    assert len(list(sample_db.parent.glob("sample.db.bak.*"))) == len(backups_before) + 1
+    assert not window.preview_panel.preview_model.rowCount()
 
 
-def test_bulk_apply_confirmed_no_writes_nothing(window: MainWindow, sample_db: Path, monkeypatch) -> None:
+def test_bulk_stage_does_not_write_nothing(window: MainWindow, sample_db: Path, monkeypatch) -> None:
     _open(window, sample_db, table="verses")
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     window.bulk_panel.find_edit.setText("foo")
     window.bulk_panel.replace_edit.setText("FOO")
     window.bulk_panel.preview_bulk_btn.click()
     backups_before = list(sample_db.parent.glob("sample.db.bak.*"))
-    monkeypatch.setattr(
-        QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No)
-    )
     window.bulk_panel.apply_bulk_btn.click()
     assert list(sample_db.parent.glob("sample.db.bak.*")) == backups_before
     conn = sqlite3.connect(sample_db)
@@ -730,12 +720,13 @@ def test_bulk_apply_confirmed_no_writes_nothing(window: MainWindow, sample_db: P
         assert conn.execute("SELECT text FROM verses WHERE id = 1").fetchone()[0] == "foo one"
     finally:
         conn.close()
-    assert window._bulk_replace_valid
+    assert not window._bulk_replace_valid
 
 
 def test_bulk_preview_errors_and_backup_failure(window: MainWindow, sample_db: Path, monkeypatch) -> None:
+    window.auto_backup_action.setChecked(True)
     _open(window, sample_db, table="verses")
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     warnings: list[tuple[str, str]] = []
     criticals: list[tuple[str, str]] = []
 
@@ -782,6 +773,7 @@ def test_bulk_preview_errors_and_backup_failure(window: MainWindow, sample_db: P
     monkeypatch.setattr(window.session, "create_backup", fail_backup)
     _yes_question(monkeypatch)
     window.bulk_panel.apply_bulk_btn.click()
+    window._apply_pending_edits()
     assert criticals and criticals[-1][0] == "Backup failed"
     conn = sqlite3.connect(sample_db)
     try:
@@ -795,7 +787,7 @@ def test_bulk_filtered_scope_and_match_activation(window: MainWindow, sample_db:
     window.filter_bar.pattern_edit.setText("three")
     window._apply_filter()
     assert window.scope_count() == 1
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     assert window.bulk_panel.match_list_view.model().rowCount() == 1
     match_model = window.bulk_panel.match_list_view.model()
     match_index = match_model.index(0, 0)
@@ -808,7 +800,7 @@ def test_bulk_filtered_scope_and_match_activation(window: MainWindow, sample_db:
     assert window.current_key == (3,)
     assert window.row_panel.editor.toPlainText() == "baz three"
 
-    window.tabs.setCurrentIndex(1)
+    window.tabs.setCurrentIndex(2)
     window.bulk_panel.find_edit.setText("three")
     window.bulk_panel.replace_edit.setText("3")
     window.bulk_panel.preview_bulk_btn.click()
@@ -818,6 +810,7 @@ def test_bulk_filtered_scope_and_match_activation(window: MainWindow, sample_db:
 
     _yes_question(monkeypatch)
     window.bulk_panel.apply_bulk_btn.click()
+    assert window._apply_pending_edits()
     conn = sqlite3.connect(sample_db)
     try:
         assert conn.execute("SELECT text FROM verses WHERE id = 3").fetchone()[0] == "baz 3"
@@ -847,11 +840,11 @@ def test_import_preview_cancel_and_key_change(window: MainWindow, sample_db: Pat
 
     plan = window._pending_import
     assert plan is not None
-    assert window.tabs.currentIndex() == 1 and window.right_stack.currentIndex() == 1
+    assert window.tabs.currentIndex() == 2 and window.right_stack.currentIndex() == 1
     assert not window.preview_panel.import_actions.isHidden()
     assert window.preview_panel.apply_import_btn.isEnabled()
     assert window.preview_panel.cancel_import_btn.isEnabled()
-    assert window.preview_panel.import_action_label.text() == "imp.csv · match key: id"
+    assert window.preview_panel.import_action_label.text() == "imp.csv · match key: id · staged into Edits before writing"
     assert window.preview_panel.summary_label.text() == "1 insert · 1 update · 7 changed cells"
     assert window.preview_panel.preview_model.rowCount() == 7
     assert not window.bulk_panel.apply_bulk_btn.isEnabled()
@@ -870,7 +863,7 @@ def test_import_preview_cancel_and_key_change(window: MainWindow, sample_db: Pat
     window.bulk_panel.set_import_key("note")
     assert window._pending_import is None
     assert window.preview_panel.import_actions.isHidden()
-    assert window.tabs.currentIndex() == 1
+    assert window.tabs.currentIndex() == 2
     assert window.preview_panel.summary_label.text() == "Enter find text to preview replacements."
 
 
@@ -896,6 +889,7 @@ def test_import_cancel_button_and_no_changes(window: MainWindow, sample_db: Path
 def test_import_apply_updates_inserts_and_refreshes_keys(
     window: MainWindow, sample_db: Path, tmp_path: Path, monkeypatch
 ) -> None:
+    window.auto_backup_action.setChecked(True)
     _open(window, sample_db, table="verses")
     imp = tmp_path / "imp.csv"
     imp.write_text("id,text,note,num\n3,NEW THREE,changed,33\n4,four,inserted,44\n", encoding="utf-8")
@@ -905,6 +899,7 @@ def test_import_apply_updates_inserts_and_refreshes_keys(
     backups_before = list(sample_db.parent.glob("sample.db.bak.*"))
     _yes_question(monkeypatch)
     window.preview_panel.apply_import_btn.click()
+    assert window._apply_pending_edits()
 
     conn = sqlite3.connect(sample_db)
     try:
@@ -958,7 +953,8 @@ def test_import_apply_confirmed_no_writes_nothing(
         QMessageBox, "question", staticmethod(lambda *a, **k: QMessageBox.StandardButton.No)
     )
     window.preview_panel.apply_import_btn.click()
-    assert window._pending_import is not None
+    assert window._pending_import is None
+    assert not window._apply_pending_edits()
     assert list(sample_db.parent.glob("sample.db.bak.*")) == backups_before
     conn = sqlite3.connect(sample_db)
     try:

@@ -98,6 +98,41 @@ def prepare_import_value(raw_value: Any, column: ColumnInfo, source: str) -> Any
         return None
     if source == "csv" and isinstance(raw_value, str) and raw_value == "" and not column.editable:
         return None
+    if column.editable and column.affinity in ("INTEGER", "REAL", "NUMERIC"):
+        # Numeric columns are edited like CSV cells but still coerce values
+        # so SQLite keeps the column's affinity intact.
+        if isinstance(raw_value, bool):
+            return int(raw_value)
+        if isinstance(raw_value, int):
+            return raw_value
+        if isinstance(raw_value, float):
+            if column.affinity == "INTEGER":
+                if raw_value.is_integer():
+                    return int(raw_value)
+                raise ValueError(f"expected an integer, got {raw_value!r}")
+            return raw_value
+        if isinstance(raw_value, str):
+            text = raw_value.strip()
+            if text == "":
+                return None
+            if column.affinity == "INTEGER":
+                try:
+                    return int(text, 10)
+                except ValueError as exc:
+                    raise ValueError(f"expected an integer, got {raw_value!r}") from exc
+            if column.affinity == "REAL":
+                try:
+                    return float(text)
+                except ValueError as exc:
+                    raise ValueError(f"expected a real number, got {raw_value!r}") from exc
+            try:
+                return int(text, 10)
+            except ValueError:
+                try:
+                    return float(text)
+                except ValueError:
+                    return raw_value
+        raise ValueError("expected a number or text value")
     if column.editable:
         if isinstance(raw_value, str):
             return raw_value
@@ -242,7 +277,7 @@ def build_import_plan(
         for column_name, new_value in prepared.items():
             column_index = info.column_index(column_name)
             old_value = old_row[column_index]
-            if old_value != new_value:
+            if str(old_value) != str(new_value):
                 row_changes[column_name] = new_value
         if not row_changes:
             continue

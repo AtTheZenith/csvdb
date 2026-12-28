@@ -24,6 +24,7 @@ class WelcomePage(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
+        self.setMinimumWidth(720)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(40, 40, 40, 40)
         layout.setSpacing(10)
@@ -46,7 +47,7 @@ class WelcomePage(QWidget):
 
         open_button = QPushButton("Open Database...", self)
         open_button.setProperty("accent", True)
-        open_button.setMinimumWidth(220)
+        open_button.setMinimumWidth(260)
         open_button.setMinimumHeight(40)
         open_button.clicked.connect(lambda _checked=False: self.open_requested.emit())
         button_row = QHBoxLayout()
@@ -71,7 +72,8 @@ class WelcomePage(QWidget):
 
         self.recent_list = QListWidget(self)
         self.recent_list.setObjectName("welcomeRecent")
-        self.recent_list.setMaximumWidth(760)
+        self.recent_list.setMaximumWidth(600)
+        self.recent_list.setMinimumWidth(500)
         self.recent_list.setMinimumHeight(120)
         self.recent_list.setMaximumHeight(230)
         self.recent_list.setAlternatingRowColors(True)

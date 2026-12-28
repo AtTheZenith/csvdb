@@ -25,13 +25,13 @@ def test_list_tables_sorted_case_insensitive(session: DatabaseSession) -> None:
 def test_describe_rowid_table(session: DatabaseSession) -> None:
     info = session.describe_table("verses")
     assert [column.name for column in info.columns] == ["id", "text", "note", "num", "data"]
-    assert info.editable_columns == ("text", "note")
+    assert info.editable_columns == ("text", "note", "num")
     assert info.locator_columns == ("rowid",)
     assert info.uses_rowid is True
     assert info.pk_columns == ("id",)
     assert info.default_key_column == "id"
     assert info.column("text").editable
-    assert not info.column("num").editable
+    assert info.column("num").editable
     assert info.column("data").affinity == "BLOB"
 
 

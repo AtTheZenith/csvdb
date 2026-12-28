@@ -42,11 +42,24 @@ def value_matches(value: Any, spec: FilterSpec) -> bool:
     return False
 
 
-def compute_filtered_keys(session: DatabaseSession, info: TableInfo, spec: FilterSpec) -> list[tuple[Any, ...]]:
+def compute_filtered_keys(
+    session: DatabaseSession,
+    info: TableInfo,
+    spec: FilterSpec,
+    row_overrides: dict[tuple[Any, ...], dict[str, Any]] | None = None,
+) -> list[tuple[Any, ...]]:
     """Scan the table in order and return locators for rows matching spec."""
     indices = filter_column_indices(info, spec)
     keys: list[tuple[Any, ...]] = []
     for key, values in session.iter_rows_with_keys(info):
+        if row_overrides and key in row_overrides:
+            working = list(values)
+            for column, replacement in row_overrides[key].items():
+                try:
+                    working[info.column_index(column)] = replacement
+                except KeyError:
+                    continue
+            values = tuple(working)
         if any(value_matches(values[index], spec) for index in indices):
             keys.append(key)
     return keys

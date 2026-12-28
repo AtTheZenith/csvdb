@@ -10,7 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PySide6.QtCore import QSettings
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 
 from csvdb.db import DatabaseSession
 from csvdb.ui.main_window import MainWindow
@@ -72,7 +72,15 @@ def qapp():
     if app is None:
         app = QApplication([])
     apply_dark_theme(app)
+
+    # Offscreen tests cannot answer modal dialogs. Approve every confirmation
+    # (apply/discard pending edits, close/open guards) so the suite is not
+    # blocked by Qt dialogs. Individual tests still monkeypatch internal dialog
+    # helpers when they need specific cancel behaviour.
+    _original_question = QMessageBox.question
+    QMessageBox.question = lambda *args, **kwargs: QMessageBox.StandardButton.Yes
     yield app
+    QMessageBox.question = _original_question
 
 
 @pytest.fixture
@@ -111,6 +119,7 @@ def window(qapp, isolated_settings):
     settings = QSettings(str(isolated_settings), QSettings.Format.IniFormat)
     win = MainWindow(settings=settings)
     yield win
+    win._edit_buffers.clear()
     win._dirty = False
     win.close()
     win.deleteLater()

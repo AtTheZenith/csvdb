@@ -63,13 +63,14 @@ class BulkPassPanel(QWidget):
         layout.addWidget(self.match_list_view, 1)
 
         match_hint = QLabel(
-            "Double-click a row to open it in Row Edit. Replacements apply only to these rows.", self
+            "Double-click a row to open it in Row Edit. Replacements apply only to these rows and stage into Edits.",
+            self,
         )
         match_hint.setObjectName("muted")
         match_hint.setWordWrap(True)
         layout.addWidget(match_hint)
 
-        replace_group = QGroupBox("Find & replace in TEXT columns", self)
+        replace_group = QGroupBox("Find & replace in editable columns", self)
         replace_layout = QVBoxLayout(replace_group)
         replace_layout.setSpacing(6)
 
@@ -83,9 +84,11 @@ class BulkPassPanel(QWidget):
         self.replace_mode_combo = QComboBox(replace_group)
         self.replace_mode_combo.addItem("Literal", "literal")
         self.replace_mode_combo.addItem("Regex", "regex")
+        self.replace_mode_combo.setMinimumWidth(100)
         replace_top.addWidget(self.replace_mode_combo)
         self.replace_case_check = QCheckBox("Case sensitive", replace_group)
         self.replace_case_check.setChecked(True)
+        self.replace_case_check.setMinimumWidth(110)
         replace_top.addWidget(self.replace_case_check)
         replace_layout.addLayout(replace_top)
 
@@ -113,7 +116,9 @@ class BulkPassPanel(QWidget):
 
         replace_actions = QHBoxLayout()
         self.preview_bulk_btn = QPushButton("Preview Changes", replace_group)
-        self.apply_bulk_btn = QPushButton("Apply Changes", replace_group)
+        self.preview_bulk_btn.setMinimumWidth(130)
+        self.apply_bulk_btn = QPushButton("Add to Edits", replace_group)
+        self.apply_bulk_btn.setToolTip("Stage the previewed replacements in the pending edits list for final review")
         self.apply_bulk_btn.setProperty("accent", True)
         replace_actions.addWidget(self.preview_bulk_btn)
         replace_actions.addStretch(1)
@@ -126,7 +131,9 @@ class BulkPassPanel(QWidget):
         io_layout.setSpacing(6)
         export_row = QHBoxLayout()
         self.export_match_btn = QPushButton("Export Matching Rows...", io_group)
+        self.export_match_btn.setMinimumWidth(180)
         self.export_all_btn = QPushButton("Export All Rows...", io_group)
+        self.export_all_btn.setMinimumWidth(140)
         export_row.addWidget(self.export_match_btn)
         export_row.addWidget(self.export_all_btn)
         export_row.addStretch(1)
@@ -139,6 +146,7 @@ class BulkPassPanel(QWidget):
         self.import_key_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         import_row.addWidget(self.import_key_combo, 1)
         self.preview_import_btn = QPushButton("Preview Import...", io_group)
+        self.preview_import_btn.setMinimumWidth(130)
         import_row.addWidget(self.preview_import_btn)
         io_layout.addLayout(import_row)
 
