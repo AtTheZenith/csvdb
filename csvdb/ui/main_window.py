@@ -45,6 +45,7 @@ from .filter_bar import FilterBar
 from .models import ScopeListModel
 from .preview_panel import PreviewPanel
 from .row_editor import RowEditorPanel
+from .theme import apply_dark_theme, apply_light_theme
 from .welcome import WelcomePage
 
 RECENT_KEY = "recent_databases"
@@ -232,6 +233,31 @@ class MainWindow(QMainWindow):
     def _on_auto_backup_toggled(self, checked: bool) -> None:
         self.settings.setValue("backup/auto_backup", checked)
 
+    def _sync_theme_actions(self) -> None:
+        theme = self.settings.value("view/theme", "system", type=str)
+        if theme not in ("light", "dark", "system"):
+            theme = "system"
+        self.theme_light_action.setChecked(theme == "light")
+        self.theme_dark_action.setChecked(theme == "dark")
+        self.theme_system_action.setChecked(theme == "system")
+
+    def _set_theme(self, theme: str) -> None:
+        self.settings.setValue("view/theme", theme)
+        self._sync_theme_actions()
+        app = QApplication.instance()
+        if app is not None:
+            if theme == "light":
+                apply_light_theme(app)
+            else:
+                apply_dark_theme(app)
+        # Refresh theme-sensitive widgets that set colors at construction time.
+        if hasattr(self, "diff_panel"):
+            self.diff_panel.refresh_theme()
+        if hasattr(self, "dock") and self.dock is not None:
+            columns_panel = getattr(self.dock, "columns_panel", None)
+            if columns_panel is not None:
+                columns_panel.refresh_theme()
+        self._apply_editor_font()
 
     # -- actions, menus, toolbar ------------------------------------------
 
@@ -307,6 +333,20 @@ class MainWindow(QMainWindow):
         )
         self.auto_backup_action.toggled.connect(self._on_auto_backup_toggled)
 
+        self.theme_light_action = QAction("&Light", self)
+        self.theme_light_action.setCheckable(True)
+        self.theme_light_action.triggered.connect(lambda _checked=False: self._set_theme("light"))
+
+        self.theme_dark_action = QAction("&Dark", self)
+        self.theme_dark_action.setCheckable(True)
+        self.theme_dark_action.triggered.connect(lambda _checked=False: self._set_theme("dark"))
+
+        self.theme_system_action = QAction("&System", self)
+        self.theme_system_action.setCheckable(True)
+        self.theme_system_action.triggered.connect(lambda _checked=False: self._set_theme("system"))
+
+        self._sync_theme_actions()
+
         self.about_action = QAction("&About csvdb", self)
         self.about_action.triggered.connect(self._show_about)
 
@@ -333,6 +373,12 @@ class MainWindow(QMainWindow):
         view_menu.addAction(self.font_larger_action)
         view_menu.addAction(self.font_smaller_action)
         view_menu.addAction(self.font_reset_action)
+        view_menu.addSeparator()
+        self.theme_menu = view_menu.addMenu("Theme")
+        self.theme_menu.addAction(self.theme_light_action)
+        self.theme_menu.addAction(self.theme_dark_action)
+        self.theme_menu.addAction(self.theme_system_action)
+        self.theme_menu.setMinimumWidth(120)
         view_menu.setMinimumWidth(175)
 
         help_menu = menu_bar.addMenu("&Help")
@@ -419,7 +465,7 @@ class MainWindow(QMainWindow):
         self.row_panel.navigate_requested.connect(self._go_relative)
         self.row_panel.jump_requested.connect(self._jump_to_row_number)
         self.row_panel.column_selected.connect(self._select_editor_column)
-        self.row_panel.apply_all_requested.connect(self._apply_pending_edits)
+        self.row_panel.save_requested.connect(self._apply_pending_edits)
         self.row_panel.revert_requested.connect(self._revert_current_cell)
         self.row_panel.text_changed.connect(self._on_editor_text_changed)
         self.row_panel.message.connect(lambda message: self.statusBar().showMessage(message, 4000))
@@ -483,6 +529,7 @@ class MainWindow(QMainWindow):
             self.line_wrap_action.setChecked(self._line_wrap)
         with QSignalBlocker(self.mono_font_action):
             self.mono_font_action.setChecked(self._mono_font)
+        self._sync_theme_actions()
 
     def _on_line_wrap_toggled(self, checked: bool) -> None:
         self._line_wrap = bool(checked)
@@ -975,7 +1022,7 @@ class MainWindow(QMainWindow):
         self.prev_action.setEnabled(has_row and self.current_index > 0)
         self.next_action.setEnabled(has_row and self.current_index < count - 1)
         self.row_panel.set_action_states(
-            can_apply=has_pending,
+            can_save=has_pending,
             can_revert=cell_pending,
             can_prev=has_row and self.current_index > 0,
             can_next=has_row and self.current_index < count - 1,
@@ -1127,15 +1174,8 @@ class MainWindow(QMainWindow):
 
     def _update_metadata_header(self) -> None:
         info = self.table_info
-        hidden = set()
-        if info is not None:
-            hidden = {
-                cname
-                for (tbl, cname), s in self._column_settings.items()
-                if tbl == info.name and s.get("hidden", False)
-            }
         self.row_panel.set_metadata(
-            info, self.current_row, self.current_column, self.filter_spec is not None, hidden_columns=hidden
+            info, self.current_row, self.current_column, self.filter_spec is not None
         )
 
     # -- editor events, save, revert ---------------------------------------
@@ -1239,6 +1279,8 @@ class MainWindow(QMainWindow):
         )
         discard_button = box.addButton("Discard and Continue", QMessageBox.ButtonRole.DestructiveRole)
         cancel_button = box.addButton("Cancel", QMessageBox.ButtonRole.RejectRole)
+        discard_button.setMinimumWidth(150)
+        cancel_button.setMinimumWidth(110)
         box.setDefaultButton(cancel_button)
         box.setEscapeButton(cancel_button)
         box.exec()

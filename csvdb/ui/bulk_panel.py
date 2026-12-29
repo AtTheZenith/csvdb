@@ -120,6 +120,7 @@ class BulkPassPanel(QWidget):
         self.apply_bulk_btn = QPushButton("Add to Edits", replace_group)
         self.apply_bulk_btn.setToolTip("Stage the previewed replacements in the pending edits list for final review")
         self.apply_bulk_btn.setProperty("accent", True)
+        self.apply_bulk_btn.setMinimumWidth(130)
         replace_actions.addWidget(self.preview_bulk_btn)
         replace_actions.addStretch(1)
         replace_actions.addWidget(self.apply_bulk_btn)

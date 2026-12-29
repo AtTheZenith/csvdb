@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 
 from ..schema import ColumnInfo
 from pathlib import Path
+from .theme import is_light_theme
 
 _ICON_DIR = Path(__file__).parent / "icons"
 
@@ -122,22 +123,38 @@ class ColumnPill(QFrame):
         self._apply_state(active=active)
 
     def _apply_state(self, active: bool = False) -> None:
-        border = "#3f8f7a" if active else "#2f3542"
-        if self._forced_readonly:
-            background = "#1b1f27"
-            foreground = "#8f98aa"
-        elif self._readonly:
-            background = "#1a1d24"
-            foreground = "#8f98aa"
+        if is_light_theme(QApplication.instance()):
+            border = "#4da494" if active else "#cbd5e0"
+            if self._forced_readonly:
+                background = "#f1f3f5"
+                foreground = "#64748b"
+            elif self._readonly:
+                background = "#e2e8ee"
+                foreground = "#64748b"
+            else:
+                background = "#e6f3ee"
+                foreground = "#0f4a3c"
+            if self._hidden:
+                foreground = "#94a3b8"
+            pill_type_color = "#64748b"
         else:
-            background = "#182722"
-            foreground = "#d8f3e6"
-        if self._hidden:
-            foreground = "#6f7a8e"
+            border = "#3f8f7a" if active else "#2f3542"
+            if self._forced_readonly:
+                background = "#1b1f27"
+                foreground = "#8f98aa"
+            elif self._readonly:
+                background = "#1a1d24"
+                foreground = "#8f98aa"
+            else:
+                background = "#182722"
+                foreground = "#d8f3e6"
+            if self._hidden:
+                foreground = "#6f7a8e"
+            pill_type_color = "#8a93a6"
         self.setStyleSheet(
             f"QFrame#columnPill {{ background-color: {background}; border: 1px solid {border}; border-radius: 10px; }}"
             f"QLabel#columnPillName {{ color: {foreground}; font-weight: 600; background: transparent; }}"
-            f"QLabel#columnPillType {{ color: #8a93a6; background: transparent; }}"
+            f"QLabel#columnPillType {{ color: {pill_type_color}; background: transparent; }}"
         )
 
 
@@ -216,3 +233,7 @@ class ColumnPillsPanel(QScrollArea):
                 hidden=pill._hidden,
                 active=name == self._active_name,
             )
+
+    def refresh_theme(self) -> None:
+        """Re-apply light/dark stylesheets to all pills after a theme switch."""
+        self._refresh_active()

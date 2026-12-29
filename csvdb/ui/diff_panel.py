@@ -6,10 +6,10 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPlainTextEdit, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QSplitter, QVBoxLayout, QWidget
 
 from ..diff import build_side_by_side_diff
-from .theme import apply_editor_font
+from .theme import apply_editor_font, is_light_theme
 
 
 class SideDiffHighlighter(QSyntaxHighlighter):
@@ -19,13 +19,31 @@ class SideDiffHighlighter(QSyntaxHighlighter):
         super().__init__(document)
         self._marker = marker + " "
         self._added = QTextCharFormat()
-        self._added.setBackground(QColor("#143326"))
-        self._added.setForeground(QColor("#93e9b5"))
         self._deleted = QTextCharFormat()
-        self._deleted.setBackground(QColor("#3a1d23"))
-        self._deleted.setForeground(QColor("#ffa3ac"))
         self._filler = QTextCharFormat()
-        self._filler.setBackground(QColor("#11151b"))
+        self._added_color = "#93e9b5"
+        self._deleted_color = "#ffa3ac"
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        """Re-evaluate light/dark colors and rehighlight the document."""
+        if is_light_theme(QApplication.instance()):
+            self._added.setBackground(QColor("#dcfce7"))
+            self._added.setForeground(QColor("#15803d"))
+            self._deleted.setBackground(QColor("#fee2e2"))
+            self._deleted.setForeground(QColor("#991b1b"))
+            self._filler.setBackground(QColor("#f1f5f9"))
+            self._added_color = "#15803d"
+            self._deleted_color = "#dc2626"
+        else:
+            self._added.setBackground(QColor("#143326"))
+            self._added.setForeground(QColor("#93e9b5"))
+            self._deleted.setBackground(QColor("#3a1d23"))
+            self._deleted.setForeground(QColor("#ffa3ac"))
+            self._filler.setBackground(QColor("#11151b"))
+            self._added_color = "#93e9b5"
+            self._deleted_color = "#ffa3ac"
+        self.rehighlight()
 
     def highlightBlock(self, text: str) -> None:  # noqa: N802 (Qt API)
         """Apply the marker-specific format to a whole diff row."""
@@ -49,8 +67,14 @@ class CellDiffPanel(QWidget):
         title.setObjectName("sectionTitle")
         subtitle = QLabel("original vs edited", self)
         subtitle.setObjectName("muted")
+        if is_light_theme(QApplication.instance()):
+            deleted_color = "#dc2626"
+            added_color = "#15803d"
+        else:
+            deleted_color = "#ffa3ac"
+            added_color = "#93e9b5"
         legend = QLabel(
-            '<span style="color:#ffa3ac">− deleted</span> &nbsp; <span style="color:#93e9b5">+ added</span>',
+            f'<span style="color:{deleted_color}">− deleted</span> &nbsp; <span style="color:{added_color}">+ added</span>',
             self,
         )
         legend.setTextFormat(Qt.TextFormat.RichText)
@@ -58,6 +82,7 @@ class CellDiffPanel(QWidget):
         header.addWidget(subtitle)
         header.addStretch(1)
         header.addWidget(legend)
+        self._legend = legend
         layout.addLayout(header)
 
         self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
@@ -130,4 +155,20 @@ class CellDiffPanel(QWidget):
             )
 
     def apply_font(self, mono: bool, delta: int) -> None:
+        """Apply the configured editor font and 4-space tab stops to text widgets."""
         apply_editor_font([self.original_view, self.edited_view], mono, delta)
+
+    def refresh_theme(self) -> None:
+        """Re-evaluate light/dark colors after a theme switch."""
+        if is_light_theme(QApplication.instance()):
+            deleted_color = "#dc2626"
+            added_color = "#15803d"
+        else:
+            deleted_color = "#ffa3ac"
+            added_color = "#93e9b5"
+        self._legend.setText(
+            f'<span style="color:{deleted_color}">− deleted</span> '
+            f"&nbsp; <span style='color:{added_color}'>+ added</span>"
+        )
+        self._original_highlighter.refresh_theme()
+        self._edited_highlighter.refresh_theme()
