@@ -9,6 +9,17 @@ The distribution name is **`csvdb-editor`**; the command, import package, and mo
 Requires Python 3.12 or newer.
 
 ```bash
+pip install csvdb-editor
+# or, with uv:
+uv tool install csvdb-editor
+
+# run from PyPI without installing:
+uvx --from csvdb-editor csvdb
+```
+
+For local development:
+
+```bash
 pip install -e .
 # or, with uv:
 uv pip install -e .
