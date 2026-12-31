@@ -36,8 +36,8 @@ jobs:
         run: |
           uv run python -c "import pathlib; pathlib.Path('entry.py').write_text('import sys\nfrom csvdb.app import main\nsys.exit(main())\n')"
           ICON=""
-          if [ "$RUNNER_OS" = "Windows" ]; then ICON="--icon csvdb/ui/icons/app.ico"; fi
-          if [ "$RUNNER_OS" = "macOS" ]; then ICON="--icon csvdb/ui/icons/app.icns"; fi
+          if [ "$RUNNER_OS" = "Windows" ]; then ICON="--icon $GITHUB_WORKSPACE/csvdb/ui/icons/app.ico"; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then ICON="--icon $GITHUB_WORKSPACE/csvdb/ui/icons/app.icns"; fi
           uv run --with pyinstaller pyinstaller \
             --noconfirm --clean --onedir --windowed --name csvdb \
             $ICON --paths . --hidden-import PySide6.QtSvg --collect-data csvdb \
