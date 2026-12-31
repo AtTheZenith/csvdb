@@ -1,0 +1,58 @@
+name: Build binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            artifact: csvdb-windows-x64
+            path: csvdb-windows-x64.zip
+          - os: macos-latest
+            artifact: csvdb-macos-arm64
+            path: csvdb-macos-arm64.zip
+          - os: ubuntu-latest
+            artifact: csvdb-linux-x64
+            path: csvdb-linux-x64.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Linux Qt runtime libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon0 libgl1 libxcb-cursor0 libdbus-1-3
+      - name: Build with PyInstaller
+        shell: bash
+        run: |
+          uv run python -c "import pathlib; pathlib.Path('entry.py').write_text('import sys\nfrom csvdb.app import main\nsys.exit(main())\n')"
+          ICON=""
+          if [ "$RUNNER_OS" = "Windows" ]; then ICON="--icon csvdb/ui/icons/app.ico"; fi
+          if [ "$RUNNER_OS" = "macOS" ]; then ICON="--icon csvdb/ui/icons/app.icns"; fi
+          uv run --with pyinstaller pyinstaller \
+            --noconfirm --clean --onedir --windowed --name csvdb \
+            $ICON --paths . --hidden-import PySide6.QtSvg --collect-data csvdb \
+            --distpath dist --workpath build --specpath build entry.py
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path dist\csvdb -DestinationPath csvdb-windows-x64.zip
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --sequesterRsrc --keepParent dist/csvdb.app csvdb-macos-arm64.zip
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf csvdb-linux-x64.tar.gz -C dist csvdb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.path }}
