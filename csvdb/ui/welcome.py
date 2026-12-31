@@ -15,6 +15,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .utils import app_icon
+
 
 class WelcomePage(QWidget):
     """Open-database call to action plus a recent-databases list."""
@@ -29,6 +31,12 @@ class WelcomePage(QWidget):
         layout.setContentsMargins(40, 40, 40, 40)
         layout.setSpacing(10)
         layout.addStretch(2)
+
+        logo = QLabel(self)
+        logo.setObjectName("welcomeLogo")
+        logo.setPixmap(app_icon().pixmap(112, 112))
+        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        layout.addWidget(logo, 0, Qt.AlignmentFlag.AlignHCenter)
 
         title = QLabel("csvdb", self)
         title.setObjectName("welcomeTitle")

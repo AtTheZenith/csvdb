@@ -12,6 +12,7 @@ from PySide6.QtWidgets import QApplication
 from . import APP_NAME, ORG_NAME, __version__
 from .ui.main_window import MainWindow
 from .ui.theme import apply_dark_theme, apply_light_theme
+from .ui.utils import app_icon
 
 
 def _resolve_theme(settings: QSettings) -> str:
@@ -76,6 +77,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     app.setApplicationName(APP_NAME)
     app.setApplicationDisplayName(APP_NAME)
     app.setOrganizationName(ORG_NAME)
+    app.setWindowIcon(app_icon())
 
     settings = QSettings(ORG_NAME, APP_NAME)
     _apply_theme(settings)

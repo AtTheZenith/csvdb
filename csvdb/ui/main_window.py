@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QMainWindow,
     QMessageBox,
-    QSplitter,
     QStackedWidget,
     QTabWidget,
     QToolBar,
@@ -46,6 +45,7 @@ from .models import ScopeListModel
 from .preview_panel import PreviewPanel
 from .row_editor import RowEditorPanel
 from .theme import apply_dark_theme, apply_light_theme
+from .utils import GripSplitter, app_icon
 from .welcome import WelcomePage
 
 RECENT_KEY = "recent_databases"
@@ -62,6 +62,7 @@ class MainWindow(QMainWindow):
 
     def __init__(self, initial_db: str | None = None, settings: QSettings | None = None) -> None:
         super().__init__()
+        self.setWindowIcon(app_icon())
         self.settings = settings if settings is not None else QSettings(ORG_NAME, APP_NAME)
         self._init_state()
         self._cell_diff_timer = QTimer(self)
@@ -262,7 +263,7 @@ class MainWindow(QMainWindow):
     # -- actions, menus, toolbar ------------------------------------------
 
     def _build_actions(self) -> None:
-        self.open_action = QAction("&Open Database...", self)
+        self.open_action = QAction(app_icon(), "&Open Database...", self)
         self.open_action.setShortcut(QKeySequence.StandardKey.Open)
         self.open_action.setIconText("Open DB")
         self.open_action.triggered.connect(self._choose_open_database)
@@ -430,7 +431,7 @@ class MainWindow(QMainWindow):
         page = QWidget(self)
         outer = QVBoxLayout(page)
         outer.setContentsMargins(8, 8, 8, 8)
-        self.root_splitter = QSplitter(Qt.Orientation.Horizontal, page)
+        self.root_splitter = GripSplitter(Qt.Orientation.Horizontal, page)
         self.root_splitter.setChildrenCollapsible(False)
         self.root_splitter.addWidget(self._build_left_pane())
         self.root_splitter.addWidget(self._build_right_pane())

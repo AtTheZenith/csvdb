@@ -65,8 +65,8 @@ QLabel#welcomeTitle { color: #f4f7fb; font-size: 28pt; font-weight: 700; }
 QLabel#welcomeSubtitle { color: #aab3c5; font-size: 12pt; }
 QLabel#welcomeMessage { color: #ffcf7a; }
 QStatusBar { background: #171a20; border-top: 1px solid #2a2a39; color: #9fa8ba; }
-QMainWindow::separator { background: #2b303b; width: 1px; height: 1px; }
-QMainWindow::separator:hover { background: #4d86c6; }
+QMainWindow::separator { background: transparent; width: 8px; height: 8px; }
+QMainWindow::separator:hover { background: #243d38; }
 QDockWidget { color: #cfd6e3; border: 1px solid #2b303b; }
 QDockWidget::title { background: #1b1f27; padding: 7px 10px; border-bottom: 1px solid #2b303b; border-left: 1px solid #2b303b; border-right: 1px solid #2b303b; font-weight: 600; }
 QDockWidget::close-button, QDockWidget::float-button { width: 32px; height: 32px; padding: 6px; }
@@ -79,10 +79,9 @@ QScrollBar:horizontal { background: #11141a; height: 12px; margin: 0; }
 QScrollBar::handle:horizontal { background: #343c4b; min-width: 24px; border-radius: 5px; margin: 2px; }
 QScrollBar::handle:horizontal:hover { background: #465166; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QSplitter::handle { background: #2b303b; }
-QSplitter::handle:horizontal { width: 1px; }
-QSplitter::handle:vertical { height: 1px; }
-QSplitter::handle:hover { background: #4d86c6; }
+QSplitter::handle { background: transparent; }
+QSplitter::handle:horizontal { width: 10px; }
+QSplitter::handle:vertical { height: 10px; }
 QHeaderView::section { background: #1d222b; color: #aeb7c8; border: 0; border-right: 1px solid #2b313d; border-bottom: 1px solid #2b313d; padding: 5px 7px; font-weight: 600; }
 QTableView { gridline-color: #252b35; }
 QTableView::item { padding: 4px; }
@@ -143,8 +142,8 @@ QLabel#welcomeTitle { color: #1a1e26; font-size: 28pt; font-weight: 700; }
 QLabel#welcomeSubtitle { color: #64748b; font-size: 12pt; }
 QLabel#welcomeMessage { color: #d97706; }
 QStatusBar { background: #e9ecf0; border-top: 1px solid #cbd5e0; color: #475569; }
-QMainWindow::separator { background: #cbd5e0; width: 1px; height: 1px; }
-QMainWindow::separator:hover { background: #4d86c6; }
+QMainWindow::separator { background: transparent; width: 8px; height: 8px; }
+QMainWindow::separator:hover { background: #d6ebe4; }
 QDockWidget { color: #1a1e26; border: 1px solid #cbd5e0; }
 QDockWidget::title { background: #e2e8ee; padding: 7px 10px; border-bottom: 1px solid #cbd5e0; border-left: 1px solid #cbd5e0; border-right: 1px solid #cbd5e0; font-weight: 600; }
 QDockWidget::close-button, QDockWidget::float-button { width: 32px; height: 32px; padding: 6px; }
@@ -157,10 +156,9 @@ QScrollBar:horizontal { background: #ffffff; height: 12px; margin: 0; }
 QScrollBar::handle:horizontal { background: #cbd5e0; min-width: 24px; border-radius: 5px; margin: 2px; }
 QScrollBar::handle:horizontal:hover { background: #94a3b8; }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; }
-QSplitter::handle { background: #cbd5e0; }
-QSplitter::handle:horizontal { width: 1px; }
-QSplitter::handle:vertical { height: 1px; }
-QSplitter::handle:hover { background: #4d86c6; }
+QSplitter::handle { background: transparent; }
+QSplitter::handle:horizontal { width: 10px; }
+QSplitter::handle:vertical { height: 10px; }
 QHeaderView::section { background: #e2e8ee; color: #475569; border: 0; border-right: 1px solid #cbd5e0; border-bottom: 1px solid #cbd5e0; padding: 5px 7px; font-weight: 600; }
 QTableView { gridline-color: #d1d8e0; }
 QTableView::item { padding: 4px; }

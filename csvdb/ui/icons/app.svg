@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#23806a"/>
+      <stop offset="1" stop-color="#19594a"/>
+    </linearGradient>
+    <linearGradient id="db" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="34">
+      <stop offset="0" stop-color="#55c4b8"/>
+      <stop offset="1" stop-color="#1f8b81"/>
+    </linearGradient>
+    <linearGradient id="dbTop" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="0" y2="10">
+      <stop offset="0" stop-color="#8ee3d8"/>
+      <stop offset="1" stop-color="#55c4b8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Background: green rounded square -->
+  <rect width="1024" height="1024" rx="200" fill="url(#bg)"/>
+
+  <!-- Paper icon (A4 ratio) centered inside -->
+  <g transform="translate(229, 112)">
+    <!-- flat A4 sheet with cut top-right corner -->
+    <path d="M 0 0 H 470 L 566 96 V 800 H 0 Z" fill="#ffffff"/>
+    <!-- folded top-right corner -->
+    <path d="M 470 0 L 470 96 L 566 96 Z" fill="#d5e2e1"/>
+
+    <!-- Square table grid, equal columns, gray lines -->
+    <rect x="49" y="144" width="468" height="510" fill="#ffffff"/>
+    <rect x="49" y="144" width="468" height="90" fill="#e8ecee"/>
+    <rect x="85" y="176" width="84" height="26" rx="13" fill="#b9c2c5"/>
+    <rect x="241" y="176" width="84" height="26" rx="13" fill="#b9c2c5"/>
+    <rect x="397" y="176" width="84" height="26" rx="13" fill="#b9c2c5"/>
+    <g stroke="#c6ccd0" stroke-width="8">
+      <line x1="49" y1="144" x2="517" y2="144"/>
+      <line x1="49" y1="234" x2="517" y2="234"/>
+      <line x1="49" y1="374" x2="517" y2="374"/>
+      <line x1="49" y1="514" x2="517" y2="514"/>
+      <line x1="49" y1="654" x2="517" y2="654"/>
+      <line x1="49" y1="144" x2="49" y2="654"/>
+      <line x1="517" y1="144" x2="517" y2="654"/>
+      <line x1="205" y1="144" x2="205" y2="654"/>
+      <line x1="361" y1="144" x2="361" y2="654"/>
+    </g>
+
+    <!-- db cylinder motif (from db.svg), sitting directly on the grid -->
+    <g transform="translate(23, 229) scale(10)">
+      <path d="M26,26 C16.743,26 10,23.822 10,21 L10,29 C10,31.822 16.743,34 26,34 C35.257,34 42,31.822 42,29 L42,21 C42,23.822 35.257,26 26,26" fill="url(#db)"/>
+      <path d="M26,18 C16.743,18 10,15.822 10,13 L10,21 C10,23.822 16.743,26 26,26 C35.257,26 42,23.822 42,21 L42,13 C42,15.822 35.257,18 26,18" fill="url(#db)"/>
+      <path d="M26,10 C16.743,10 10,7.822 10,5 L10,13 C10,15.822 16.743,18 26,18 C35.257,18 42,15.822 42,13 L42,5 C42,7.822 35.257,10 26,10" fill="url(#db)"/>
+      <path d="M42,5 C42,7.822 35.259,10 26,10 C16.743,10 10,7.822 10,5 C10,2.178 16.742,0 25.999,0 C35.258,0 42,2.178 42,5" fill="url(#dbTop)"/>
+      <path d="M42,5 C42,7.822 35.259,10 26,10 C16.743,10 10,7.822 10,5 C10,2.178 16.742,0 25.999,0 C35.258,0 42,2.178 42,5 Z" fill="none" stroke="#16786f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M42,5 L42,13 C42,15.822 35.259,18 26,18 C16.743,18 10,15.822 10,13 L10,5" fill="none" stroke="#16786f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M42,21 L42,29 C42,31.822 35.257,34 26,34 C16.743,34 10,31.822 10,29 L10,21" fill="none" stroke="#16786f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M42,13 L42,21 C42,23.823 35.259,26 26,26 C16.743,26 10,23.823 10,21 L10,13" fill="none" stroke="#16786f" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+</svg>

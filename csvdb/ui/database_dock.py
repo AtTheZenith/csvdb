@@ -9,6 +9,7 @@ from PySide6.QtWidgets import QAbstractItemView, QDockWidget, QHBoxLayout, QLabe
 
 from ..schema import TableInfo
 from .column_pills import ColumnPillsPanel
+from .utils import db_icon
 
 
 class DatabaseDock(QDockWidget):
@@ -36,10 +37,19 @@ class DatabaseDock(QDockWidget):
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(6)
 
+        db_header = QHBoxLayout()
+        db_header.setContentsMargins(0, 0, 0, 0)
+        db_header.setSpacing(8)
+        self.db_icon_label = QLabel(content)
+        self.db_icon_label.setObjectName("dbIcon")
+        self.db_icon_label.setPixmap(db_icon().pixmap(24, 24))
+        self.db_icon_label.setFixedSize(24, 24)
+        db_header.addWidget(self.db_icon_label)
         self.db_name_label = QLabel("No database open", content)
         self.db_name_label.setObjectName("dbName")
         self.db_name_label.setWordWrap(True)
-        layout.addWidget(self.db_name_label)
+        db_header.addWidget(self.db_name_label, 1)
+        layout.addLayout(db_header)
 
         self.db_path_label = QLabel("", content)
         self.db_path_label.setObjectName("muted")

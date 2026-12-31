@@ -6,10 +6,11 @@ from typing import Any
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QSyntaxHighlighter, QTextCharFormat
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QSplitter, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QApplication, QHBoxLayout, QLabel, QPlainTextEdit, QVBoxLayout, QWidget
 
 from ..diff import build_side_by_side_diff
 from .theme import apply_editor_font, is_light_theme
+from .utils import GripSplitter
 
 
 class SideDiffHighlighter(QSyntaxHighlighter):
@@ -85,7 +86,7 @@ class CellDiffPanel(QWidget):
         self._legend = legend
         layout.addLayout(header)
 
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter = GripSplitter(Qt.Orientation.Horizontal, self)
         self.splitter.setChildrenCollapsible(False)
 
         original_box = QWidget(self.splitter)
